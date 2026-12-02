@@ -8,14 +8,15 @@ import {
   COMPONENT_NAME_RE, COMPONENT_TAG_ATTR, CONTROL_ATTRS, EACH_PATTERN, EXPR_PARAMS, PRECOMPILED_PARAM, PRECOMPILED_QUEUE,
   componentTagName, functionText,
   assignment, declaredPropNames, defer, factoryBody, factoryParams, functionKey, isControlAttr, isSlotTag,
-  kebabToCamel, prepareSource, readSetupSignature, scopedBody, setupBody, setupParams, slotName, splitText, withBody,
-  type TagBlock, type TemplateNode, type TextPart,
+  kebabToCamel, prepareSource, readSetupSignature, scopeHash, scopedBody, setupBody, setupParams, slotName, splitText, withBody,
+  type ParsedComponent, type ParsedFile, type TagBlock, type TemplateNode, type TextPart,
 } from "./source"
 
 export { $, $$, $create } from "./dom"
 export type { QueryOne, QueryAll } from "./dom"
 export { $reactive, $toRaw, $raw, $computed, $batch, $tick } from "./reactive"
 export type { Computed } from "./reactive"
+export type { ParsedFile, ParsedComponent, TemplateNode } from "./source"
 
 // the package version, substituted at build time (tsup/vitest `define`, read
 // from package.json - releases bump it there and nowhere else). The typeof
@@ -3525,13 +3526,9 @@ type ComponentParts = {
 // it works the same for a bundled component and one loaded with fetch()
 const SCOPE_ATTR = "data-jq79"
 
-// FNV-1a over the source: stable per definition (not per instance), so N
-// instances of the same component share one refcounted <style> in the head
-const scopeHash = (src: string): string => {
-  let hash = 2166136261
-  for (let i = 0; i < src.length; i++) hash = Math.imul(hash ^ src.charCodeAt(i), 16777619)
-  return (hash >>> 0).toString(36)
-}
+// scopeHash (in source.ts, where a build can reach it) is FNV-1a over the
+// source: stable per definition, not per instance, so N instances of the same
+// component share one refcounted <style> in the head
 
 const stampScope = (nodes: (TemplateNode | string)[], scope: string) => {
   nodes.forEach(node => {
@@ -3804,31 +3801,48 @@ const parseComponentString = (component: string): ComponentParts => {
   // self-closing tag is still one occurrence), then `...expr` -> :props.<n>
   // (which reads the raw camelCase before the parser can lowercase names),
   // then self-closing tags
+  return partsFromFile(parseFile(component))
+}
+
+// the first half of parseComponentString: what the HTML parser makes of the
+// file, as data. A build does this half in node (parseComponent, in
+// jq79/precompile) and ships the result, so a page only runs the second
+const parseFile = (component: string): ParsedFile => {
   const prepared = prepareSource(component)
   const parsedDOM = new DOMParser().parseFromString(`<template>${prepared}</template>`, "text/html")
   const root = parsedDOM.querySelector("template") as HTMLTemplateElement
 
   // a top-level <template> declares another component of this file; everything
   // else is this one's own
-  const own: Element[] = []
-  const declarations: HTMLTemplateElement[] = []
+  const nodes: TemplateNode[] = []
+  const templates: NonNullable<ParsedFile["templates"]> = []
   Array.from(root.content.children).forEach(el => {
-    if (el.tagName === "TEMPLATE") declarations.push(el as HTMLTemplateElement)
-    else own.push(el)
+    if (el.tagName !== "TEMPLATE") return void nodes.push(elementToAST(el))
+    // its own source is its own scope: a named template is a shadow root
+    // inside a shadow root, so the file's scoped rules stop at its boundary
+    // and its own stop there too
+    const content = (el as HTMLTemplateElement).content
+    templates.push({ name: el.getAttribute("name"), nodes: Array.from(content.children).map(elementToAST), hashSource: el.innerHTML })
   })
 
   // the file's own component hashes the whole file: every component in it
   // re-renders on any edit anyway (the file is the hot-reload unit), so a
   // stamp that changes when a sibling is edited costs nothing, and scopeHash
   // gets to keep hashing the source it was handed
-  const parts = componentPartsFrom(own, component)
+  return { nodes, hashSource: component, ...(templates.length ? { templates } : {}) }
+}
+
+// the second half: the file's components, out of what the parser made of it -
+// wherever that parse ran
+const partsFromFile = (file: ParsedFile): ComponentParts => {
+  const parts = componentPartsFrom(file)
 
   // one map, shared by reference: it is filled below, after each definition
   // has already been handed it, so every component of the file sees all the
   // others *and itself* - which is what makes a recursive component possible
   const siblings: Record<string, Component79> = {}
-  declarations.forEach(el => {
-    const name = el.getAttribute("name")
+  file.templates?.forEach(declared => {
+    const { name } = declared
     // ignored rather than fatal, like every other malformed thing here: a bad
     // save mid-typing must not take the page down, least of all under HMR
     if (name === null) {
@@ -3846,10 +3860,7 @@ const parseComponentString = (component: string): ComponentParts => {
       console.warn(`jq79: two <template name="${name}"> in one file; the second was ignored`)
       return
     }
-    // its own source is its own scope: a named template is a shadow root
-    // inside a shadow root, so the file's scoped rules stop at its boundary
-    // and its own stop there too
-    siblings[name] = new Component79({ ...componentPartsFrom(Array.from(el.content.children), el.innerHTML), siblings, name })
+    siblings[name] = new Component79({ ...componentPartsFrom(declared), siblings, name })
   })
   if (Object.keys(siblings).length) parts.siblings = siblings
 
@@ -3873,17 +3884,17 @@ const uncompiledScriptMark = (attrs: Record<string, string>): string | null =>
 // <style scoped> resolved against the source those elements came from - the
 // whole file for its own component, a <template>'s contents for a named one,
 // so the two get different stamps and neither can style the other
-const componentPartsFrom = (elements: Element[], hashSource: string): ComponentParts => {
+const componentPartsFrom = ({ nodes, scope, hashSource }: ParsedComponent): ComponentParts => {
   const scripts: TagBlock[] = []
   const styles: TagBlock[] = []
   const template: TemplateNode[] = []
 
-  elements.forEach(el => {
-    const block: TagBlock = { attrs: elementAttrs(el), content: el.textContent ?? "" }
-
-    if (el.tagName === "SCRIPT") scripts.push(block)
-    else if (el.tagName === "STYLE") styles.push(block)
-    else template.push(elementToAST(el))
+  nodes.forEach(node => {
+    const isBlock = !node.ns && (node.tag === "script" || node.tag === "style")
+    if (!isBlock) return void template.push(node)
+    // a raw text element's text is its one child; an empty one has none
+    const block: TagBlock = { attrs: node.attrs, content: node.children.join("") }
+    ;(node.tag === "script" ? scripts : styles).push(block)
   })
 
   // a TypeScript script is compiled by the jq79/vite plugin, like <style lang>
@@ -3931,10 +3942,10 @@ const componentPartsFrom = (elements: Element[], hashSource: string): ComponentP
   // in something that isn't CSS yet would only garble what devtools shows
   const isScoped = (style: TagBlock) => "scoped" in style.attrs && !("lang" in style.attrs)
   if (styles.some(isScoped)) {
-    const scope = scopeHash(hashSource)
-    stampScope(template, scope)
+    const stamp = scope ?? scopeHash(hashSource ?? "")
+    stampScope(template, stamp)
     styles.forEach(style => {
-      if (isScoped(style)) style.scoped = scopeCss(style.content, scope)
+      if (isScoped(style)) style.scoped = scopeCss(style.content, stamp)
     })
   }
 
@@ -5089,6 +5100,15 @@ export class Component79 {
   static clearCache(): void {
     componentCache?.clear()
     preloadedFiles.clear()
+  }
+
+  // a component from a file already parsed - by a build, in node: the
+  // jq79/vite plugin emits this instead of the source when parseComponent
+  // (jq79/precompile) could read the file exactly as the HTML parser would
+  // (RECORD/2026-12-02.parsed-components-in-builds.md). The same component
+  // `new Component79(source)` makes, without parsing anything on the page
+  static parsed(file: ParsedFile, options: { modules?: Record<string, any>; filename?: string } = {}): Component79 {
+    return new Component79(partsFromFile(file), options)
   }
 
   static fetch(url: string): PendingComponent79 {

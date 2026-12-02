@@ -49,6 +49,10 @@ The one thing the plugin can add is [`safeEval`](#safeeval--a-csp-without-unsafe
 every component's functions, precompiled into one script beside the bundle. The
 source still travels verbatim; the precompiled script sits next to it.
 
+In a **build**, a component the plugin can read exactly as the browser would
+travels already parsed instead — see [`preparse`](#preparse--components-parsed-in-the-build).
+It is the same component; the page just skips reading it.
+
 ## `<style lang>` — CSS preprocessors
 
 A style block with a `lang` is compiled to plain CSS by the plugin, through
@@ -246,8 +250,45 @@ jq79({
   exclude: /\/email-templates\//,
   // run without 'unsafe-eval': true, or { nonce: true } (default: off)
   safeEval: true,
+  // builds: ship components parsed where that's exact (default: true)
+  preparse: true,
 })
 ```
+
+## `preparse` — components parsed in the build
+
+At runtime a component's source goes through the browser's HTML parser
+(`DOMParser`) and is walked into the tree jq79 renders from. That is the same
+work for the same file on every page load, so in `vite build` the plugin does
+it once, in node, and the module ships the result:
+
+```js
+// what a built component module does, instead of new Component79(source)
+const component = Component79.parsed({ nodes: [/* … */], scope: "1x9k2" }, { modules, filename })
+```
+
+Reading HTML exactly as a browser does is most of a browser, so the plugin's
+reader is **strict**: it builds the tree only where the HTML parser would do
+nothing but the obvious — every element closed by its own end tag, in a place
+its content model allows. Anything the parser would fix up — an end tag it
+implies, a `<tbody>` it inserts, text it moves out of a table, a reference it
+can't decode — and that file ships as source, exactly as in dev. So a build
+never renders a different tree; at worst a file keeps parsing on the page.
+
+Not read in the build, on purpose: `<select>` (browsers are changing how they
+parse it), MathML, `<foreignObject>`, `<noscript>`, a `<template>` inside a
+table, and named character references beyond the common ones.
+`readComponent(source)` from `jq79/precompile` says why it gave up on a file:
+
+```js
+import { readComponent } from "jq79/precompile"
+readComponent(`<p>one<div>two</div></p>`)
+// { reason: "<div> inside an open <p> (the parser closes the <p>)" }
+```
+
+Dev keeps shipping the source — hot reload reparses it on every edit — and
+`preparse: false` does the same in a build. `npm run check:strict-html` holds
+the reader against a real browser, file by file.
 
 ## `safeEval` — a CSP without `'unsafe-eval'`
 

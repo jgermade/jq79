@@ -5,7 +5,7 @@ import type { Plugin, ResolvedConfig } from "vite"
 // by package name rather than ../src: this file's types are emitted with dev/
 // as their root, and the generator is the runtime's own code - resolved through
 // the package's exports (external in the build, aliased to src in the tests)
-import { precompile, precompiledScript } from "jq79/precompile"
+import { precompile, precompiledScript, readComponent, type ParsedFile } from "jq79/precompile"
 
 // Vite plugin: import .html single-file components as modules.
 //
@@ -40,6 +40,12 @@ export interface Jq79PluginOptions {
   // `{ nonce: true }`: whatever it couldn't see (a component built from a
   // string, an edit during HMR) is built as a <script> carrying the page's nonce
   safeEval?: boolean | { nonce?: boolean }
+  // builds only: read each component here, in node, and ship what it parses to
+  // (Component79.parsed), so the page doesn't parse it - wherever the strict
+  // reader can show the browser would build the same tree; a file it can't
+  // ships as source, as in dev (RECORD/2026-12-02.parsed-components-in-builds.md).
+  // Default true
+  preparse?: boolean
 }
 
 // claimed modules get this suffix so their id no longer ends in ".html" and
@@ -611,7 +617,12 @@ const compileScriptBlocks = async (source: string, file: string): Promise<string
 // back to a full reload.
 // `precompiled` is the precompiled script's URL, as a JS expression - present
 // only in safeEval mode
-const componentModule = (source: string, include: RegExp, filename: string, precompiled?: string): string => {
+//
+// `parsed` is the file as the strict reader parsed it - a build only. Then the
+// module carries that instead of the source and builds the component with
+// Component79.parsed, and has no hot branch: a build has no HMR, and the source
+// would only ride along unread
+const componentModule = (source: string, include: RegExp, filename: string, precompiled?: string, parsed?: ParsedFile | null): string => {
   const hoisted = hoistableImports(source, include)
   const imports = hoisted
     .map((spec, i) =>
@@ -625,6 +636,20 @@ const componentModule = (source: string, include: RegExp, filename: string, prec
   // without safeEval, the module is exactly what it always was
   const safeEvalImport = precompiled ? `\nimport { safeEval } from "${SAFE_EVAL_ID}"` : ""
   const safeEvalCall = precompiled ? `\nawait safeEval(Component79, ${precompiled})` : ""
+
+  const named = declaredComponents(source).map(name => `export const ${name} = component.${name}`).join("\n")
+
+  if (parsed) {
+    return `
+import { Component79 } from "jq79"${safeEvalImport}
+${imports}${safeEvalCall}
+
+const component = Component79.parsed(${JSON.stringify(parsed)}, { modules: ${modulesMap}, filename: ${JSON.stringify(filename)} })
+
+export default component
+${named}
+`
+  }
 
   return `
 import { Component79 } from "jq79"${safeEvalImport}
@@ -655,14 +680,22 @@ if (import.meta.hot) {
 }
 
 export default component
-${declaredComponents(source).map(name => `export const ${name} = component.${name}`).join("\n")}
+${named}
 `
+}
+
+// the strict reading of a component, or null - with nothing to warn about: a
+// file it can't read is simply parsed on the page, as it always was
+const parsedFile = (source: string): ParsedFile | null => {
+  const read = readComponent(source)
+  return "file" in read ? read.file : null
 }
 
 export function jq79(options: Jq79PluginOptions = {}): Plugin {
   const include = options.include ?? /\.html$/
   const { exclude } = options
   const safeEval = safeEvalOptions(options.safeEval)
+  const preparse = options.preparse ?? true
   // dev only: each component's precompiled script, by the id its module asks
   // for - so the server hands out what the plugin compiled and nothing else
   const devScripts = new Map<string, string>()
@@ -722,7 +755,11 @@ export function jq79(options: Jq79PluginOptions = {}): Plugin {
       // shows a path the user recognizes instead of an anonymous VM script
       const filename = config ? relative(config.root, file) : file
 
-      if (!safeEval) return { code: componentModule(source, include, filename), map: null }
+      // a build ships the file parsed, where the strict reader can read it
+      // exactly; anything it can't ships as source, the way dev always does
+      const parsed = preparse && config?.command === "build" ? parsedFile(source) : null
+
+      if (!safeEval) return { code: componentModule(source, include, filename, undefined, parsed), map: null }
 
       // the component's functions, compiled after its TypeScript and styles are:
       // the runtime compiles what reaches it, and this is what reaches it
@@ -738,7 +775,7 @@ export function jq79(options: Jq79PluginOptions = {}): Plugin {
         buildFunctions.set(file, functions)
         url = JSON.stringify(PRECOMPILED_URL_PLACEHOLDER)
       }
-      return { code: componentModule(source, include, filename, url), map: null }
+      return { code: componentModule(source, include, filename, url, parsed), map: null }
     },
 
     buildStart() {

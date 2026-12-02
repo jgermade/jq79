@@ -33,6 +33,33 @@ export type TemplateNode = {
   ns?: string
 }
 
+// one component as the HTML parser leaves it, before the runtime has made
+// anything of it: its top-level elements - <script> and <style> included, their
+// text as their one child - and what its <style scoped> stamp is made from.
+// Plain data, so a build can produce it in node and ship it as JSON
+// (RECORD/2026-12-02.parsed-components-in-builds.md). `scope` is the stamp
+// itself, when it was worked out ahead; otherwise it is hashed from
+// `hashSource` - and only if a style asks for it
+export type ParsedComponent = {
+  nodes: TemplateNode[]
+  scope?: string
+  hashSource?: string
+}
+
+// a whole file: its own component, and each top-level <template>'s - by the
+// name it gave, or null when it gave none (the runtime says so, and skips it)
+export type ParsedFile = ParsedComponent & {
+  templates?: (ParsedComponent & { name: string | null })[]
+}
+
+// FNV-1a over the source: stable per definition (not per instance), so N
+// instances of the same component share one refcounted <style> in the head
+export const scopeHash = (src: string): string => {
+  let hash = 2166136261
+  for (let i = 0; i < src.length; i++) hash = Math.imul(hash ^ src.charCodeAt(i), 16777619)
+  return (hash >>> 0).toString(36)
+}
+
 export type TagBlock = {
   attrs: Record<string, string>
   content: string

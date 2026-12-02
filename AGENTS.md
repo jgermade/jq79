@@ -14,7 +14,12 @@ the core that reads a component as text (no DOM in it). A second entry,
 [`precompile.ts`](src/precompile.ts) (`jq79/precompile`), shares `source.ts` and
 [`html.ts`](src/html.ts) to find every function a component needs without
 rendering it; it is what safe mode runs on, and it stays out of the runtime so
-pages don't carry it. A third, [`sw.ts`](src/sw.ts), is safe mode's service
+pages don't carry it. That entry also holds [`strict-html.ts`](src/strict-html.ts),
+which reads a component exactly as the browser's parser would - or gives up - so
+a build ships it parsed (`Component79.parsed`;
+[RECORD/2026-12-02.parsed-components-in-builds.md](RECORD/2026-12-02.parsed-components-in-builds.md)).
+`tests/strictHtml.test.ts` and its fuzzer hold it against the runtime's parse,
+and `npm run check:strict-html` against a real browser. A third, [`sw.ts`](src/sw.ts), is safe mode's service
 worker (`dist/jq79-sw.js`), which compiles components for a page with no
 bundler. Read the code before changing it; it's shorter than the
 docs.

@@ -237,3 +237,9 @@ export const precompiledScript = (entries: Precompiled[], parses: (params: strin
   )
   return `(self.${PRECOMPILED_QUEUE} = self.${PRECOMPILED_QUEUE} || []).push(\n${items.join(",\n")}\n)\n`
 }
+
+// a file parsed here instead of on the page, for Component79.parsed() - or
+// null where only the browser's parser can say what it builds
+// (RECORD/2026-12-02.parsed-components-in-builds.md)
+export { parseComponent, readComponent } from "./strict-html"
+export type { ParsedFile } from "./source"
