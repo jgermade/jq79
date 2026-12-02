@@ -77,6 +77,11 @@ const LEGACY_NAMES = Object.keys(LEGACY_REFERENCES).sort((a, b) => b.length - a.
 
 const has = (table: Record<string, string>, name: string) => Object.prototype.hasOwnProperty.call(table, name)
 
+// whether `name` (without its `&` and `;`) is a reference these tables decode.
+// The strict reader (strict-html.ts) only builds a tree whose every reference it
+// can decode as the browser would, and asks this of each named one
+export const isKnownReference = (name: string): boolean => has(LEGACY_REFERENCES, name) || has(NAMED_REFERENCES, name)
+
 const fromCodePoint = (code: number): string =>
   code === 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? "�" : String.fromCodePoint(code)
 

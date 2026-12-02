@@ -1,4 +1,4 @@
-import { afterAll, expect } from "vitest"
+import { afterAll, expect, vi } from "vitest"
 
 // The differential behind precompile(): `npm run check:precompile` runs the
 // whole suite with this loaded first. Every test file then runs exactly as it
@@ -11,7 +11,7 @@ import { afterAll, expect } from "vitest"
 //
 // Recorded keys are the runtime's own [params, body], its //# sourceURL
 // suffix removed, as makeFunction keys them (RECORD/2026-09-23.no-unsafe-eval.md)
-const sources = new Set<string>()
+const sources: Set<string> = ((globalThis as any).__jq79DifferentialSources ??= new Set<string>())
 const compiled = new Map<string, [string[], string]>()
 const keyOf = (params: string[], body: string) => `${params.join(",")}\n${body}`
 
@@ -46,6 +46,19 @@ if (typeof DOMParser !== "undefined") {
     return parseFromString.call(this, text, type)
   }
 }
+
+// a build ships a component parsed (the Vite plugin's preparse), so its source
+// never reaches DOMParser on the page: it is caught where the build reads it
+// instead. A setup file's vi.mock applies to every test file
+vi.mock("../../src/strict-html", async importOriginal => {
+  const real = await importOriginal<typeof import("../../src/strict-html")>()
+  const record = (source: string) => ((globalThis as any).__jq79DifferentialSources ??= new Set<string>()).add(source)
+  return {
+    ...real,
+    readComponent: (source: string) => (record(source), real.readComponent(source)),
+    parseComponent: (source: string) => (record(source), real.parseComponent(source)),
+  }
+})
 
 afterAll(async () => {
   const { precompile } = await import("../../src/precompile")

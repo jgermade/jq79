@@ -79,6 +79,7 @@
     "check:box": "node scripts/check-box-layout.mjs",
     "check:csp": "node scripts/check-csp.mjs",
     "check:precompile": "vitest run --config vitest.precompile.config.ts",
+    "check:strict-html": "node --experimental-strip-types --no-warnings scripts/check-strict-html.mjs",
     "prepublishOnly": "npm test && npm run build"
   },
   "peerDependencies": {
