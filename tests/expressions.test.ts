@@ -1,7 +1,8 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
 import { $, Component79 } from "../src/jq79"
-import { freeIdentifiers } from "../src/transform"
+import { scopedBody, withBody } from "../src/source"
+import { freeIdentifiers, splitStatements } from "../src/transform"
 
 // The names a template expression reads are extracted so it can be compiled
 // without `with ($scope)` - see RECORD/2026-08-27.name-resolution-without-with.md.
@@ -471,5 +472,90 @@ describe("a retired directive", () => {
     new Component79(`<ul><li :each="x in xs" :key="x">{{ x }}</li></ul>`)
 
     expect(warn).not.toHaveBeenCalled()
+  })
+})
+
+// An expression may be `;`-separated statements, the last one its value -
+// RECORD/2026-12-13.semicolons-in-expressions.md
+describe("statements in a template expression", () => {
+  let host: HTMLDivElement
+
+  beforeEach(() => {
+    host = document.createElement("div")
+    document.body.appendChild(host)
+  })
+
+  afterEach(() => host.remove())
+
+  const flush = () => new Promise(resolve => setTimeout(resolve, 0))
+  const parts = (expr: string) => {
+    const { cut, end } = splitStatements(expr)
+    return [expr.slice(0, cut + 1), expr.slice(cut + 1, end)]
+  }
+
+  it("splits at a top-level `;` only", () => {
+    expect(parts("a; b")).toEqual(["a;", " b"])
+    expect(parts("a; b; c")).toEqual(["a; b;", " c"])
+    expect(parts("a")).toEqual(["", "a"])
+    expect(parts(`"x;y" + 'z;' + \`;\``)).toEqual(["", `"x;y" + 'z;' + \`;\``])
+    expect(parts("() => { a; b }")).toEqual(["", "() => { a; b }"])
+    expect(parts("f(a, /;/)")).toEqual(["", "f(a, /;/)"])
+    expect(parts("a // x; y")).toEqual(["", "a // x; y"])
+    expect(parts("a /* ; */ + b")).toEqual(["", "a /* ; */ + b"])
+    expect(parts("a) ; b")).toEqual(["", "a) ; b"]) // unbalanced: left whole
+  })
+
+  it("drops trailing semicolons, so `a;` is `a`", () => {
+    expect(parts("a;")).toEqual(["", "a"])
+    expect(parts("a; b;; ")).toEqual(["a;", " b"])
+    expect(parts("a; // done")).toEqual(["", "a"])
+    expect(withBody("a;")).toBe(withBody("a"))
+    expect(scopedBody("a;", [])).toBe(scopedBody("a", []))
+  })
+
+  it("compiles an expression with no `;` exactly as it always did", () => {
+    expect(withBody("a + b")).toBe("with ($scope) { return (a + b\n); }")
+    expect(withBody("a; b")).toBe("with ($scope) { a; return ( b\n); }")
+  })
+
+  it("runs a handler's statements in order", () => {
+    const jq79 = new Component79(
+      `<button class="go" @click="count++; total += count">+</button><p class="out">{{ count }}/{{ total }}</p>`
+    ).render({ count: 0, total: 0 }).mount(host)
+
+    ;($(host, ".go") as HTMLButtonElement).click()
+    ;($(host, ".go") as HTMLButtonElement).click()
+
+    expect(jq79.data!.count).toBe(2)
+    expect(jq79.data!.total).toBe(3)
+    expect($(host, ".out")!.textContent).toBe("2/3")
+    jq79.destroy()
+  })
+
+  it("calls the last statement's value with the event when it is a function", () => {
+    const seen: string[] = []
+    const jq79 = new Component79(`<button class="go" @click="log.push('first'); onClick">+</button>`)
+      .render({ log: seen, onClick: (event: Event) => seen.push(event.type) }).mount(host)
+
+    ;($(host, ".go") as HTMLButtonElement).click()
+
+    expect(seen).toEqual(["first", "click"])
+    jq79.destroy()
+  })
+
+  it("renders the last statement's value, in both compiled forms", async () => {
+    const jq79 = new Component79(
+      `<p class="a">{{ a; b }}</p><p class="b">{{ const n = a * 2; n + b }}</p><p class="c" :title="a;">x</p>`
+    ).render({ a: 1, b: 5 }).mount(host)
+
+    await flush()
+    expect($(host, ".a")!.textContent).toBe("5")
+    expect($(host, ".b")!.textContent).toBe("7")
+    expect($(host, ".c")!.getAttribute("title")).toBe("1")
+    jq79.data!.b = 6
+    await flush()
+    expect($(host, ".a")!.textContent).toBe("6")
+    expect($(host, ".b")!.textContent).toBe("8")
+    jq79.destroy()
   })
 })

@@ -23,6 +23,15 @@ Expressions may span several lines — both here and in every directive (`:if`, 
   .length }}</span>
 ```
 
+An expression may also be several statements separated by `;`. They run in order, and the **last one is the value**: what `{{ }}` renders, what a `:` attribute binds, what `@event` calls if it's a function. Trailing semicolons are ignored, so `{{ a; }}` is `{{ a }}`:
+
+```html
+<button @click="count++; total += count">+</button>
+<span>{{ const n = price * quantity; n.toFixed(2) }} €</span>
+```
+
+The last statement has to be an expression: `@click="if (ok) save()"` doesn't compile; write `ok && save()`, or an arrow with a block.
+
 In VS Code, [the extension in this repo](../editors/vscode/README.md#the-template)
 checks every expression in a template against the component's store before
 anything renders: a name that doesn't exist, a property its type doesn't have,
@@ -243,7 +252,7 @@ Evaluates to an object whose properties become directly addressable inside the e
 <button @click="count = count + 1">clicked {{ count }} times</button>
 ```
 
-The attribute value is evaluated on every event with `$event` in scope; if it evaluates to a function, that function is called with the event. So all three styles work: a handler reference, an inline arrow, or an inline statement that mutates reactive data.
+The attribute value is evaluated on every event with `$event` in scope; if it evaluates to a function, that function is called with the event. So all three styles work: a handler reference, an inline arrow, or inline statements that mutate reactive data — several of them, `;`-separated, as [any expression](#interpolation) may be.
 
 They also fail the same way: an exception thrown while handling the event reaches the console with its stack, whichever style raised it. The one exception is a name that resolves nowhere (`@click="handleClik"`), which is reported once as a warning instead — see [debugging a script](setup-scripts.md#debugging-a-script).
 
