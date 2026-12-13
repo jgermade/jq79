@@ -29,10 +29,22 @@ const exists = path => stat(path).then(() => true, () => false)
 
 // raw.githubusercontent.com answers a busy CI runner's address with 429 now and
 // then (and a 5xx more rarely): wait as it asks - Retry-After, else 2s, 4s,
-// 8s, 16s - before calling the run failed. Anything else fails at once
-const fetchRetrying = async (url, attempts = 5) => {
+// 8s ... 64s, about two minutes in all - before calling the run failed. Anything else fails at once
+//
+// In CI the request carries the job's GITHUB_TOKEN: raw.githubusercontent.com
+// rate-limits anonymous requests from runners' shared addresses much harder
+// than authenticated ones, and retrying alone did not get through. A token
+// that may not read microsoft/vscode (one scoped to other repositories)
+// answers 401/403/404 - then the request goes anonymous, as it did before
+let headers = process.env.GITHUB_TOKEN ? { Authorization: `Bearer ${process.env.GITHUB_TOKEN}` } : {}
+
+const fetchRetrying = async (url, attempts = 7) => {
   for (let attempt = 1; ; attempt++) {
-    const res = await fetch(url)
+    let res = await fetch(url, { headers })
+    if (headers.Authorization && [401, 403, 404].includes(res.status)) {
+      headers = {}
+      res = await fetch(url)
+    }
     if (res.ok) return res
     const transient = res.status === 429 || res.status >= 500
     if (!transient || attempt === attempts) throw new Error(`${url}: ${res.status} ${res.statusText}`)

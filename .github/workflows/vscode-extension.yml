@@ -58,6 +58,9 @@ jobs:
           key: vscode-grammars-${{ hashFiles('editors/vscode/test/fetch-grammars.mjs') }}
 
       - run: npm test
+        env:
+          # authenticates the grammars' download (test/fetch-grammars.mjs)
+          GITHUB_TOKEN: ${{ github.token }}
 
       # jq79-check is this extension's checker, published on its own: that it
       # still packs (build, the files it ships) is checked with the rest
