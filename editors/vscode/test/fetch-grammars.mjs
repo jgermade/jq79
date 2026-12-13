@@ -27,14 +27,29 @@ export const grammarPath = scopeName => join(grammarDir, `${scopeName}.json`)
 
 const exists = path => stat(path).then(() => true, () => false)
 
+// raw.githubusercontent.com answers a busy CI runner's address with 429 now and
+// then (and a 5xx more rarely): wait as it asks - Retry-After, else 2s, 4s,
+// 8s, 16s - before calling the run failed. Anything else fails at once
+const fetchRetrying = async (url, attempts = 5) => {
+  for (let attempt = 1; ; attempt++) {
+    const res = await fetch(url)
+    if (res.ok) return res
+    const transient = res.status === 429 || res.status >= 500
+    if (!transient || attempt === attempts) throw new Error(`${url}: ${res.status} ${res.statusText}`)
+    const asked = Number(res.headers.get("retry-after"))
+    const wait = Number.isFinite(asked) && asked > 0 ? Math.min(asked, 60) * 1000 : 1000 * 2 ** attempt
+    console.log(`${res.status} for ${url}, retrying in ${wait / 1000}s (${attempt}/${attempts - 1})`)
+    await new Promise(resolve => setTimeout(resolve, wait))
+  }
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   await mkdir(grammarDir, { recursive: true })
   for (const [scopeName, path] of Object.entries(GRAMMARS)) {
     const target = grammarPath(scopeName)
     if (await exists(target)) continue
     const url = `https://raw.githubusercontent.com/microsoft/vscode/${VSCODE_TAG}/${path}`
-    const res = await fetch(url)
-    if (!res.ok) throw new Error(`${url}: ${res.status} ${res.statusText}`)
+    const res = await fetchRetrying(url)
     await writeFile(target, await res.text())
     console.log(`fetched ${scopeName} (VS Code ${VSCODE_TAG})`)
   }
