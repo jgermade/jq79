@@ -50,7 +50,17 @@ jobs:
 
       - run: npm install
 
+      # VS Code's grammars, pinned to one release (test/fetch-grammars.mjs), so
+      # the key never needs to change with them: fetched once, not every run
+      - uses: actions/cache@v4
+        with:
+          path: editors/vscode/test/.grammars
+          key: vscode-grammars-${{ hashFiles('editors/vscode/test/fetch-grammars.mjs') }}
+
       - run: npm test
+        env:
+          # authenticates the grammars' download (test/fetch-grammars.mjs)
+          GITHUB_TOKEN: ${{ github.token }}
 
       # jq79-check is this extension's checker, published on its own: that it
       # still packs (build, the files it ships) is checked with the rest

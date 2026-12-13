@@ -176,6 +176,35 @@ const lastMeaningfulBefore = (src: string, at: number): string => {
 // character is `,` or `=` left its expression incomplete (a multi-line
 // declarator list writes exactly this), so the statement continues - the
 // same ASI call as the leading-token check, made from the other side
+// a template expression's statements (RECORD/2026-12-13.semicolons-in-expressions.md):
+// `cut` is the top-level `;` that ends the last statement before the value
+// (-1 with none), and the value is expr.slice(cut + 1, end). `end` drops
+// trailing `;`s - and whatever follows them - so `a;` reads exactly as `a`.
+// Top level means outside strings, comments, regexes and brackets, so a `;`
+// in an arrow's block or a string is the expression's own. A bracket closed
+// that never opened is not an expression to take apart: it is left whole, to
+// fail to compile exactly as it did
+export const splitStatements = (expr: string): { cut: number; end: number } => {
+  const at: number[] = []
+  let depth = 0
+  let i = 0
+  while (i < expr.length) {
+    const ch = expr[i]
+    if (ch === "'" || ch === '"' || ch === "`") { i = skipString(expr, i); continue }
+    if (ch === "/" && expr[i + 1] === "/") { i = skipLineComment(expr, i); continue }
+    if (ch === "/" && expr[i + 1] === "*") { i = skipBlockComment(expr, i); continue }
+    if (ch === "/" && regexAllowed(expr, i)) { i = skipRegex(expr, i); continue }
+    if ("([{".includes(ch)) depth++
+    else if (")]}".includes(ch)) { if (--depth < 0) return { cut: -1, end: expr.length } }
+    else if (depth === 0 && ch === ";") at.push(i)
+    i++
+  }
+  let end = expr.length
+  // drop the `;`s with nothing but whitespace and comments after them
+  while (at.length > 0 && skipToToken(expr, at[at.length - 1] + 1) >= end) end = at.pop()!
+  return { cut: at.length > 0 ? at[at.length - 1] : -1, end }
+}
+
 const findStatementEnd = (src: string, start: number): number => {
   let depth = 0
   let i = start

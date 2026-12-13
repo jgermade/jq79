@@ -12,7 +12,7 @@
 // never precompiles doesn't carry the generator (RECORD/2026-09-23.no-unsafe-eval.md)
 // ---------------------------------------------------------------------------
 
-import { freeIdentifiers, parsePropsPattern, parseFactoryProps, type PropDecl } from "./transform"
+import { freeIdentifiers, parsePropsPattern, parseFactoryProps, splitStatements, type PropDecl } from "./transform"
 
 export type TemplateNode = {
   tag: string
@@ -334,7 +334,19 @@ export const assignment = (expr: string) => `${expr}\n= $value`
 // what the runtime hands makeFunction, or its functions are never looked up
 export const EXPR_PARAMS = ["$scope", "$r"]
 
-export const withBody = (expr: string): string => `with ($scope) { return (${expr}\n); }`
+// An expression may be several statements, `;`-separated, the last one its
+// value (RECORD/2026-12-13.semicolons-in-expressions.md): the statements go
+// before the return, and an expression with no top-level `;` comes out exactly
+// as it always did - the same text, so the same precompiled key
+const statements = (expr: string): { head: string; value: string } => {
+  const { cut, end } = splitStatements(expr)
+  return { head: cut === -1 ? "" : `${expr.slice(0, cut + 1)} `, value: expr.slice(cut + 1, end) }
+}
+
+export const withBody = (expr: string): string => {
+  const { head, value } = statements(expr)
+  return `with ($scope) { ${head}return (${value}\n); }`
+}
 
 // the scoped form: each free name read off the scope in a `const` prologue -
 // see compileScoped (jq79.ts) for what it buys and what it risks. null where
@@ -347,7 +359,8 @@ export const scopedBody = (expr: string, params: string[]): string | null => {
   const names = free.filter(name => !params.includes(name))
   const prologue = names.length === 0 ? "" : `let $t; ${names.map(name =>
     `const ${name} = ($t = $scope.${name}) !== undefined ? $t : $r($scope, ${JSON.stringify(name)});`).join(" ")}`
-  return `${prologue} return (${expr}\n);`
+  const { head, value } = statements(expr)
+  return `${prologue} ${head}return (${value}\n);`
 }
 
 // a parameter name can't contain a newline, so the key is unambiguous

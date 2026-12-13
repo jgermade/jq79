@@ -26,6 +26,7 @@
 
 import type * as TS from "typescript"
 import { CONTROL_ATTRS, EACH_PATTERN, INTERPOLATION_RE, VOID_ELEMENTS, kebabToCamel } from "../../../src/source"
+import { splitStatements } from "../../../src/transform"
 import { FULL, Writer, componentScopes, type GenerateOptions, type Mapping } from "./component"
 import { copyDecoded, decodeAt, type Decoded } from "./entities"
 
@@ -341,9 +342,26 @@ class TemplateWriter {
     this.out.text("\n);\n")
   }
   private decodedExpression(decoded: Decoded, from = 0, to = decoded.text.length) {
-    this.out.text("(")
-    this.copy(decoded, from, to)
-    this.out.text("\n);\n")
+    this.value(decoded, from, to)
+    this.out.text(";\n")
+  }
+  // an expression's value, parenthesized. One with `;`-separated statements
+  // (withBody, src/source.ts) runs them first and is the last one's value: a
+  // function called in place, because a prop's value sits in an object literal
+  // where a statement can't, and so a `let` in it stays its own
+  private value(decoded: Decoded, from = 0, to = decoded.text.length) {
+    const { cut, end } = splitStatements(decoded.text.slice(from, to))
+    if (cut === -1) {
+      this.out.text("(")
+      this.copy(decoded, from, to)
+      this.out.text("\n)")
+      return
+    }
+    this.out.text("(() => { ")
+    this.copy(decoded, from, from + cut + 1)
+    this.out.text("\nreturn (")
+    this.copy(decoded, from + cut + 1, from + end)
+    this.out.text("\n) })()")
   }
   private copy(decoded: Decoded, from = 0, to = decoded.text.length) {
     copyDecoded(this.out, decoded, this.data, from, to)
@@ -469,7 +487,7 @@ class TemplateWriter {
       this.out.text(": ")
       const hasValue = a.value !== undefined && a.valueStart !== undefined && a.value.trim() !== ""
       if (!name.startsWith(":")) this.out.text(JSON.stringify(a.value ?? ""))
-      else if (hasValue) { this.out.text("("); this.copy(a.decoded!); this.out.text("\n)") }
+      else if (hasValue) this.value(a.decoded!)
       else if (key === written) { this.out.text("("); this.out.copy(keyStart, keyStart + written.length, this.data); this.out.text(")") }
       else this.out.text(`(${key})`)
       this.out.text(" });\n")
@@ -485,9 +503,9 @@ class TemplateWriter {
       if (!hasValue) return
       const event = name.slice(1).split(".")[0]
       const type = component ? "__Jq79Emitted" : `__Jq79Event<${JSON.stringify(event)}>`
-      this.out.text(`{\nconst $event = null as any as ${type};\n__jq79On($event, (`)
-      this.copy(a.decoded!)
-      this.out.text("\n));\n}\n")
+      this.out.text(`{\nconst $event = null as any as ${type};\n__jq79On($event, `)
+      this.value(a.decoded!)
+      this.out.text(");\n}\n")
       return
     }
     if (a.name.startsWith("...")) {

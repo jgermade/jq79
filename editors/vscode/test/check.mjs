@@ -447,6 +447,21 @@ test("@event: $event typed by the event's name, an arrow's parameter by it too",
   assert.deepEqual(errors, ["7:61 TS2339 Property 'foo' does not exist on type 'number'."])
 })
 
+test("`;`-separated statements: each checked, the last one the value", async () => {
+  const errors = await one([
+    `<script :setup lang="ts">`,
+    `  let count = 0`,
+    `  let label = ""`,
+    `</script>`,
+    `<button @click="count++; label = $event.type; count.nope">{{ const n = count * 2; n.toFixed(1); }}</button>`,
+    `<p :title="count++; label.nope">x</p>`,
+  ].join("\n"))
+  assert.deepEqual(errors, [
+    "5:53 TS2339 Property 'nope' does not exist on type 'number'.",
+    "6:27 TS2339 Property 'nope' does not exist on type 'string'.",
+  ])
+})
+
 test("an event on a component tag is its $emit: a CustomEvent", async () => {
   const errors = await one([
     `<script :setup lang="ts">`,
