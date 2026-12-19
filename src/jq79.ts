@@ -2814,6 +2814,9 @@ const openWindow = (
   let frame = 0
   let observer: ResizeObserver | null = null
   let holder: Element | null = null
+  // an element holding the list scrolled, and it is not the container: the
+  // one found at connect was not scrolling then (RECORD, 2026-12-19)
+  let rescope = false
 
   const rowsFor = (viewport: number) => Math.ceil(viewport / rowHeight) + 1 + 2 * OVERSCAN
   const setWindow = (start: number, count: number) => {
@@ -2833,15 +2836,43 @@ const openWindow = (
     return { listTop: at + window.scrollY, scrollTop: window.scrollY, height: window.innerHeight }
   }
 
+  const findScroller = () => {
+    const found = scrollParentOf(top.parentNode)
+    if (found === scroller) return
+    if (observer) {
+      if (scroller) observer.unobserve(scroller)
+      if (found) observer.observe(found)
+    } else if (found && typeof ResizeObserver === "function") {
+      observer = new ResizeObserver(schedule)
+      observer.observe(found)
+    }
+    scroller = found
+  }
+
   const measure = () => {
     frame = 0
-    if (!(rowHeight > 0) || !top.isConnected) return
+    if (!top.isConnected) return
+    if (rescope) {
+      rescope = false
+      findScroller()
+    }
+    if (!(rowHeight > 0)) return
     const { listTop, scrollTop, height } = metrics()
     setWindow(Math.floor((scrollTop - listTop) / rowHeight) - OVERSCAN, rowsFor(height))
   }
   const schedule = () => {
     if (frame) return
     frame = typeof requestAnimationFrame === "function" ? requestAnimationFrame(measure) : (setTimeout(measure, 16) as any)
+  }
+  // captured on the document: element scrolls do not bubble, and the list may
+  // scroll in an element other than the container it was given
+  const onScroll = (event: Event) => {
+    const target = event.target
+    if (target === (scroller ?? document)) return schedule()
+    if (target instanceof Node && target !== document && target.contains(top)) {
+      rescope = true
+      schedule()
+    }
   }
 
   // scrolls the container so row `index` is in view and renders it before
@@ -2877,7 +2908,7 @@ const openWindow = (
     connected = true
     holder = top.parentElement
     scroller = scrollParentOf(top.parentNode)
-    ;(scroller ?? window).addEventListener("scroll", schedule, { passive: true })
+    document.addEventListener("scroll", onScroll, { capture: true, passive: true })
     window.addEventListener("resize", schedule)
     if (scroller && typeof ResizeObserver === "function") {
       observer = new ResizeObserver(schedule)
@@ -2890,7 +2921,7 @@ const openWindow = (
   fx.onDispose(() => {
     if (frame) (typeof cancelAnimationFrame === "function" ? cancelAnimationFrame : clearTimeout)(frame)
     if (!connected) return
-    ;(scroller ?? window).removeEventListener("scroll", schedule)
+    document.removeEventListener("scroll", onScroll, { capture: true })
     window.removeEventListener("resize", schedule)
     observer?.disconnect()
     if (holder && (holder as any).$scrollTo === scrollTo) delete (holder as any).$scrollTo

@@ -14,12 +14,12 @@ const settle = () => new Promise(resolve => setTimeout(resolve, 40))
 
 afterEach(() => { vi.restoreAllMocks() })
 
-const setup = (count = 1000) => {
+const setup = (count = 1000, overflow = "auto") => {
   const items = Array.from({ length: count }, (_, i) => ({ id: i, label: `row ${i}` }))
   const host = document.createElement("div")
   document.body.appendChild(host)
   const jq79 = new Component79(`
-    <div class="scroller" style="overflow-y: auto; height: ${VIEWPORT}px">
+    <div class="scroller" style="overflow-y: ${overflow}; height: ${VIEWPORT}px">
       <div class="list">
         <p :each="item in items" :key="item.id" :window="height" class="row">{{ item.label }}</p>
       </div>
@@ -111,6 +111,21 @@ describe(":window", () => {
     done()
   })
 
+  // a container that did not scroll when the list connected (a pane kept at
+  // `overflow-y: hidden` until it is the current one) is found on its first
+  // scroll, not left to the page (RECORD, 2026-12-19)
+  it("follows a container that starts scrolling after the list connected", async () => {
+    const { scroller, labels, scroll, done } = setup(1000, "hidden")
+    await settle()
+    expect(labels()[0]).toBe("row 0")
+    scroller.style.overflowY = "auto"
+    await scroll(500 * ROW)
+    expect(labels()[0]).toBe(`row ${500 - OVERSCAN}`)
+    await scroll(700 * ROW)
+    expect(labels()[0]).toBe(`row ${700 - OVERSCAN}`)
+    done()
+  })
+
   it("renders every row when the row height is not a positive number", () => {
     const host = document.createElement("div")
     const jq79 = new Component79(`<ul><li :each="n in items" :window="height">{{ n }}</li></ul>`)
@@ -124,9 +139,10 @@ describe(":window", () => {
     await settle()
     expect(host.querySelector("[window]")).toBeNull()
     expect(typeof list.$scrollTo).toBe("function")
-    const removed = vi.spyOn(scroller, "removeEventListener")
+    const removed = vi.spyOn(document, "removeEventListener")
     done()
-    expect(removed).toHaveBeenCalledWith("scroll", expect.any(Function))
+    expect(removed).toHaveBeenCalledWith("scroll", expect.any(Function), { capture: true })
+    void scroller
     expect((list as any).$scrollTo).toBeUndefined()
   })
 })
