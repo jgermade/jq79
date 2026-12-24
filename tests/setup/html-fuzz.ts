@@ -87,6 +87,8 @@ export const generateValid = (next: () => number): string => {
       () => `<pre>${pick(["\n", ""])}${text()}</pre>`,
       () => `<textarea>${pick(["\n", ""])}${text()} <b></textarea>`,
       () => `<template :if="x">${repeat(3, () => flow(depth + 1))}</template>`,
+      () => `<template is="slot.a">${repeat(3, () => flow(depth + 1))}</template>`,
+      () => `<template is="Row" :each="x in xs">${repeat(3, () => flow(depth + 1))}</template>`,
       () => `<button${attrs()}>${repeat(2, () => phrasing(depth + 1))}</button>`,
       () => `<a href="x">${repeat(2, () => phrasing(depth + 1))}</a>`,
       () => `<h2>${repeat(2, () => phrasing(depth + 1))}</h2>`,

@@ -984,6 +984,23 @@ test("a slot written kebab-case is the camelCase one a Component<P, E, S> names"
   assert.deepEqual(errors, [])
 })
 
+test("<template is> is checked as the component or the slot it stands for", async () => {
+  const lines = [
+    `<script :setup lang="ts">const rows = [{ id: 1, name: "a" }]</script>`,
+    `<table><tbody>`,
+    `<template is="Row" :each="row in rows" :key="row.id" :name="row.id"></template>`,
+    `<template is="Rwo" :name="1"></template>`,
+    `</tbody></table>`,
+    `<Holder :Table="Row" />`,
+    `<template name="Row"><script :setup="{ name }: { name: string }" lang="ts"></script><tr><template :if="name" is="slot.cell-end"></template></tr></template>`,
+    `<template name="Holder"><script :setup="{ Table }: { Table: Component<{ name: string }, never, 'cellEnd'> }" lang="ts">import type { Component } from "jq79"</script></template>`,
+  ]
+  assert.deepEqual(await one(lines.join("\n")), [
+    `3:${lines[2].indexOf(":name") + 2} TS2322 Type 'number' is not assignable to type 'string'.`,
+    `4:${lines[3].indexOf("Rwo") + 1} TS2304 Cannot find name 'Rwo'.`,
+  ])
+})
+
 test("a component prop declared without a type is still anything", async () => {
   const errors = await one([`<script :setup lang="ts"></script>`, `<template name="Toolbar"><script :setup="{ Button }"></script><Button :anything="1" /></template>`].join("\n"))
   assert.deepEqual(errors, [])

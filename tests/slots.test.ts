@@ -511,6 +511,44 @@ describe("slots", () => {
     })
   })
 
+  // where the HTML parser moves a <slot> or a component tag out of the table
+  // RECORD/2026-12-24.templates-that-render.md
+  describe("<template is>", () => {
+    const html = () => host.innerHTML.replace(/<!--.*?-->/g, "").replace(/\s*\n\s*/g, "").replace(/ data-c79-box=""/g, "")
+
+    it("is a slot inside a table: filled, or its fallback", () => {
+      const Table = new Component79(`
+        <script :setup="{ rows }"></script>
+        <table><template is="slot.caption"></template><tbody><tr :each="row in rows"><template is="slot.cell" :row="row"><td>{{ row }}</td></template></tr>
+        <template is="slot.headerBar" :if="!rows.length"><tr><td>none</td></tr></template></tbody></table>
+      `)
+      const page = new Component79(`
+        <script :setup="{ Table, rows }"></script>
+        <Table :rows="rows"><template :slot.caption><caption>Hi</caption></template><template :slot.cell="{ row }"><th>{{ row }}!</th></template></Table>
+      `).render({ Table, rows: ["a", "b"] }).mount(host)
+      expect(html()).toContain("<table><caption>Hi</caption><tbody><tr><th>a!</th></tr><tr><th>b!</th></tr></tbody></table>")
+      ;(page.data as any).rows = []
+      expect(html()).toContain("<table><caption>Hi</caption><tbody><tr><td>none</td></tr></tbody></table>")
+    })
+
+    it("is a component inside a table, with its props, events and content", () => {
+      const picked: any[] = []
+      new Component79(`
+        <script :setup="{ rows, pick }"></script>
+        <table><tbody><template is="Row" :each="row in rows" :key="row" :name="row" @picked="pick($event.detail)"><b>x</b></template></tbody></table>
+        <template name="Row"><script :setup="{ name }"></script><tr @click="$emit('picked', name)"><td>{{ name }}<slot /></td></tr></template>
+      `).render({ rows: ["a", "b"], pick: (name: any) => picked.push(name) }).mount(host)
+      expect(html()).toContain("<tbody><c79-row><tr><td>a<b>x</b></td></tr></c79-row><c79-row><tr><td>b<b>x</b></td></tr></c79-row></tbody>")
+      ;(host.querySelectorAll("tr")[1] as HTMLElement).click()
+      expect(picked).toEqual(["b"])
+    })
+
+    it("leaves a native customized built-in alone", () => {
+      new Component79(`<div><template is="my-template"><i></i></template></div>`).render().mount(host)
+      expect(host.querySelector("template")?.getAttribute("is")).toBe("my-template")
+    })
+  })
+
   describe("a plain nested <template>", () => {
     it("stays an inert element, with its children in .content where a clone finds them", () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {})

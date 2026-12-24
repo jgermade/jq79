@@ -364,7 +364,7 @@ A tag matching a **PascalCase scope variable** renders as a child component. Com
 - `@event` on the tag hears the child's `$emit`s, and `:model` binds two-way — see their sections above.
 - Two spellings reach a component and no others: a **capitalized** tag (`<NestedComponent />`) and a **dashed** one (`<nested-component>`). Matching ignores case and dashes, so both resolve `NestedComponent`. Prop names are normalized too — `:user-name` and `:userName` both become the `userName` prop (see [name casing](#name-casing)).
 - An **undashed lowercase** tag is never a component, whatever is in scope: `<circle>` is a circle even beside a `Circle` component, and `<mychip>` is an unknown element even when `MyChip` is imported. Write `<MyChip />` or `<my-chip>`.
-- Before the page is parsed, a capitalized tag is renamed to one the HTML parser cannot resolve to an element: `<Circle />` becomes `<c79-circle>`, `</UserCard>` becomes `</c79-user-card>`. You never type the prefix — it appears only where a component tag is still waiting for its name, and there it says what it is. This is what keeps `<Circle />` from being an SVG circle and `<Table />` from being a table; the cost is that a component tag can no longer sit in table-row position (`<Row />` inside a `<tbody>` is moved out of the table by the parser, as any non-`<tr>` is). Loop the `<tr>` itself with `:each` instead.
+- Before the page is parsed, a capitalized tag is renamed to one the HTML parser cannot resolve to an element: `<Circle />` becomes `<c79-circle>`, `</UserCard>` becomes `</c79-user-card>`. You never type the prefix — it appears only where a component tag is still waiting for its name, and there it says what it is. This is what keeps `<Circle />` from being an SVG circle and `<Table />` from being a table; the cost is that a component tag can no longer sit in table-row position (`<Row />` inside a `<tbody>` is moved out of the table by the parser, as any non-`<tr>` is). Loop the `<tr>` itself with `:each`, or write [`<template is="Row">`](#template-is--where-a-tag-cannot-be-written).
 - `await import('/x.html')` returns a `Component79` (non-`.html` URLs fall through to native `import()`). While the promise is pending nothing renders; the child appears when it resolves. Under the [Vite plugin](vite-plugin.md), literal relative specifiers resolve from the bundle instead of fetching.
 - Each usage site gets its own instance (own store, effects and DOM); instances are destroyed with their parent. Identical `<style>` blocks are refcounted, so N instances inject one tag.
 - Self-closing tags work: jq79 expands `<MyComponent />` (and `<div />`) into explicit open+close pairs before HTML parsing, since the HTML parser would otherwise treat them as unclosed. Void elements (`<img />`, `<br />`) and `<script>`/`<style>` contents are left untouched.
@@ -534,11 +534,55 @@ At the **top level** of a component file, `<template name="Row">` declares anoth
 </template>
 ```
 
-- Only the top level declares. A `<template>` nested inside the markup is not a declaration: it fills a slot when it carries `:slot.<name>` and is a direct child of a component tag, and otherwise it is a plain inert `<template>` element, children and all in its `.content`.
+- Only the top level declares. Nested inside the markup, what a `<template>` means depends on what it carries:
+
+| nested | means |
+| --- | --- |
+| `<template :slot.name>` as a direct child of a component tag | content for that slot |
+| `<template :if>`, `:elseif`, `:else`, `:each` | [its children, with no element around them](#template-if-and-template-each--several-elements-at-once) |
+| `<template is="slot.name">`, `<template is="Row">` | [the tag it names](#template-is--where-a-tag-cannot-be-written) |
+| anything else | a plain inert `<template>` element, children and all in its `.content` |
+
 - The name must be PascalCase, or no tag could reference it.
 - A top-level `<template>` that declares nothing usable (no name, a lowercase name, a name already taken) is dropped with a console warning — never a throw.
 
 See [components](components.md#several-components-in-one-file) for what the declared components can see, how they are exported, and how a signature decides between one of them and a prop of the same name.
+
+## `<template :if>` and `<template :each>` — several elements at once
+
+A nested `<template>` with one of these renders its children where it is, and no element of its own:
+
+```html
+<template :if="user">
+  <dt>Name</dt>
+  <dd>{{ user.name }}</dd>
+</template>
+
+<tbody>
+  <template :each="line in lines" :key="line.id">
+    <tr><td>{{ line.concept }}</td></tr>
+    <tr :if="line.note"><td>{{ line.note }}</td></tr>
+  </template>
+</tbody>
+```
+
+It is a branch of an `:if` chain like any element, and takes `:key`, `:window` and `:with`. Any other attribute (`class`, `@click`) has no element to go on, and warns. To insert an inert `<template>` under a condition, put it bare inside an element with the `:if`.
+
+## `<template is>` — where a tag cannot be written
+
+The browser's HTML parser moves anything that isn't a table part out of a `<table>`, a `<slot>` or a component tag included. A `<template>` can be written there, and `is` says what it stands for:
+
+```html
+<table>
+  <template is="slot.caption"></template>
+  <tbody>
+    <template is="Row" :each="line in lines" :key="line.id" :line="line"></template>
+    <template is="slot.empty" :if="!lines.length"><tr><td>No lines</td></tr></template>
+  </tbody>
+</table>
+```
+
+It is that tag in everything else: props, events, directives, fallback and content. It works anywhere, and is only needed inside a `<table>` or a `<select>`. A component still renders in [its box](components.md), so `tbody > tr` does not match a row that a component rendered.
 
 ## SVG
 

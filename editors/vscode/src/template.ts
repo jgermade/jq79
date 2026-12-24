@@ -383,7 +383,10 @@ class TemplateWriter {
 
   private element(el: TElement) {
     const attr = (name: string) => el.attrs.find(a => a.name.toLowerCase() === name)
-    const component = /^[A-Z]/.test(el.tag) || el.tag.includes("-")
+    // <template is="Row"> is <Row> (resolveStandIn, src/source.ts)
+    const is = el.tag.toLowerCase() === "template" ? attr("is") : undefined
+    const standIn = is?.valueStart !== undefined && /^[A-Z][A-Za-z0-9]*$/.test(is.value ?? "") ? is : undefined
+    const component = standIn !== undefined || /^[A-Z]/.test(el.tag) || el.tag.includes("-")
     let blocks = 0
 
     // :each first: every other attribute of the element is read per item
@@ -424,9 +427,9 @@ class TemplateWriter {
       this.withDepth++
     }
 
-    if (component) this.componentTag(el)
+    if (component) this.componentTag(el, standIn?.value ?? el.tag, standIn?.valueStart ?? el.start + 1, standIn)
     for (const a of el.attrs) {
-      if (!component || !isProp(a)) this.attribute(a, component)
+      if (a !== standIn && (!component || !isProp(a))) this.attribute(a, component)
     }
 
     // a slot binder declares names for the content it fills
@@ -459,24 +462,23 @@ class TemplateWriter {
   // mapped to its attribute's name, where an undeclared or mistyped prop is
   // reported. A tag that names nothing in scope is reported as the name it
   // reads, where it is an identifier: \`<Buton>\` is "Cannot find name"
-  private componentTag(el: TElement) {
-    const resolved = this.resolve(el.tag)
-    const tagStart = el.start + 1
+  private componentTag(el: TElement, tag: string, tagStart: number, standIn?: TAttr) {
+    const resolved = this.resolve(tag)
     const c = `__c${this.tags.length}`
     this.tags.push({ start: el.start, variable: c })
     // the tag's name, mapped for its errors and navigation but not completion:
     // a tag's name is offered by completion.ts, from the components in scope
     const name = { ...this.data, completion: false }
     this.out.text(`const ${c} = `)
-    if (resolved === el.tag) this.out.copy(tagStart, tagStart + el.tag.length, name)
+    if (resolved === tag) this.out.copy(tagStart, tagStart + tag.length, name)
     else if (resolved) this.out.text(resolved)
-    else if (/^[A-Z][\w$]*$/.test(el.tag)) this.out.copy(tagStart, tagStart + el.tag.length, name)
+    else if (/^[A-Z][\w$]*$/.test(tag)) this.out.copy(tagStart, tagStart + tag.length, name)
     else this.out.text("null")
     this.out.text(";\n")
     // one object per prop: TypeScript reports only the first unknown key of
     // an object literal, and every misspelt prop should be
     for (const a of el.attrs) {
-      if (!isProp(a)) continue
+      if (a === standIn || !isProp(a)) continue
       const name = a.name.toLowerCase()
       const written = name.startsWith(":model.") ? a.name.slice(":model.".length) : name === ":model" ? "model" : name.startsWith(":") ? a.name.slice(1) : a.name
       const keyStart = a.nameStart + a.name.length - written.length

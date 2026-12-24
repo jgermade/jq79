@@ -4,7 +4,7 @@ import {
   COMPONENT_NAME_RE, COMPONENT_TAG_ATTR, EACH_PATTERN, EXPR_PARAMS, INSTANCE_HELPER_NAMES, PRECOMPILED_QUEUE,
   SETUP_HELPER_NAMES, functionText,
   assignment, declaredPropNames, defer, factoryBody, factoryParams, functionKey, isControlAttr, isSlotTag,
-  kebabToCamel, prepareSource, readSetupSignature, scopedBody, setupBody, setupParams, splitText, withBody,
+  kebabToCamel, prepareSource, readSetupSignature, resolveStandIn, scopedBody, setupBody, setupParams, splitText, withBody,
   type TagBlock, type TemplateNode,
 } from "./source"
 
@@ -38,12 +38,12 @@ const isElementNode = (node: HTMLNode): node is HTMLElementNode => typeof node !
 // mirrors elementToAST: the component stamp lifted off attrs into a field
 const toTemplateNode = (el: HTMLElementNode): TemplateNode => {
   const { [COMPONENT_TAG_ATTR]: component, ...attrs } = el.attrs
-  return {
+  return resolveStandIn({
     tag: el.tag,
     attrs,
     ...(component === undefined ? {} : { component }),
     children: el.children.map(child => (typeof child === "string" ? child : toTemplateNode(child))),
-  }
+  })
 }
 
 const textOf = (el: HTMLElementNode): string => el.children.map(child => (typeof child === "string" ? child : textOf(child))).join("")

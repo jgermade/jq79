@@ -256,6 +256,21 @@ export const expandNameCase = (src: string): string =>
 // parseComponentString) - shared with precompile, which reads the same text
 export const prepareSource = (component: string): string => expandSelfClosingTags(expandPropsSpread(expandNameCase(component)))
 
+// `<template is="slot.footer">` and `<template is="Row">` are <slot.footer> and
+// <Row> where the HTML parser does not let either be written: it moves anything
+// that is not a table part out of a <table>, and <template> is the exception.
+// Resolved where the AST is built, so nothing after it knows the difference -
+// every builder of one calls this (elementToAST, the strict reader's finish,
+// precompile's toTemplateNode). Any other `is` is the native one, a customized
+// built-in's name, which has a dash and no capitals.
+// See RECORD/2026-12-24.templates-that-render.md
+export const resolveStandIn = (node: TemplateNode): TemplateNode => {
+  if (node.tag !== "template" || node.ns !== undefined || node.attrs.is === undefined) return node
+  const { is, ...attrs } = node.attrs
+  if (isSlotTag(is)) return { ...node, tag: is, attrs }
+  return COMPONENT_NAME_RE.test(is) ? { ...node, tag: componentTagName(is), attrs, component: is } : node
+}
+
 // a component name has to be PascalCase to be usable: findComponentKey only
 // ever considers capitalized scope keys, so a lowercase name would declare a
 // component no tag could reference. It is also what keeps the named exports
