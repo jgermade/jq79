@@ -1815,11 +1815,9 @@ describe(":each with a component in the loop variable", () => {
   })
 })
 
-// A nested <template> carrying a directive is two silent failures - the bare
-// one shows nothing in either state, the :slot one has its directive dropped
-// and renders anyway - and neither is a rendering bug to fix. Both are worth
-// the console line every other it-does-nothing case gets
-// RECORD/2026-08-24.template-directive-warning.md
+// A nested <template> carrying a directive renders its children and no element.
+// With a :slot it is the directive that is dropped, and that is worth a line
+// RECORD/2026-08-24.template-directive-warning.md, 2026-12-24.templates-that-render.md
 describe("a directive on a nested <template>", () => {
   let container: HTMLDivElement
   let warn: ReturnType<typeof vi.spyOn>
@@ -1837,18 +1835,91 @@ describe("a directive on a nested <template>", () => {
 
   const messages = () => warn.mock.calls.map(call => String(call[0]))
 
-  it("warns that the children never reach the page, in either state", () => {
-    const data = $reactive({ show: true })
-    container.appendChild(renderComponent(
-      parseComponent(`<ul><template :if="show"><li class="in">uno</li></template></ul>`), data))
+  const mount = (source: string, data: Record<string, any> = {}) => {
+    const store = $reactive(data) as any
+    container.appendChild(renderComponent(parseComponent(source), store))
+    return store
+  }
+  // the page without the comments that hold positions, nor the indentation
+  const html = () => container.innerHTML.replace(/<!--.*?-->/g, "").replace(/\s*\n\s*/g, "")
 
-    expect(messages()).toContainEqual(expect.stringContaining(":if on a nested <template> shows nothing"))
-    // the :if works exactly as written - it decides whether an inert
-    // <template> is inserted, and its children live in .content either way
-    expect(container.querySelector(".in"), "a <template>'s children are not in the document").toBeNull()
+  it("renders the children of an :if in place, and no element", () => {
+    const data = mount(`<ul><template :if="show"><li>{{ a }}</li><li>dos</li></template><li>fin</li></ul>`, { show: true, a: "uno" })
+    expect(html()).toBe("<ul><li>uno</li><li>dos</li><li>fin</li></ul>")
+    data.a = "1"
+    expect(html()).toBe("<ul><li>1</li><li>dos</li><li>fin</li></ul>")
+    data.show = false
+    expect(html()).toBe("<ul><li>fin</li></ul>")
+    data.show = true
+    expect(html()).toBe("<ul><li>1</li><li>dos</li><li>fin</li></ul>")
+    expect(messages()).toEqual([])
+  })
 
-    ;(data as any).show = false
-    expect(container.querySelector(".in")).toBeNull()
+  it("is a branch of a chain like any other element", () => {
+    const data = mount(`<div>
+      <template :if="n === 0">zero</template>
+      <b :elseif="n === 1">one</b>
+      <template :else><i>many</i>: {{ n }}</template>
+    </div>`, { n: 0 })
+    expect(html()).toBe("<div>zero</div>")
+    data.n = 1
+    expect(html()).toBe("<div><b>one</b></div>")
+    data.n = 5
+    expect(html()).toBe("<div><i>many</i>: 5</div>")
+  })
+
+  it("leaves nothing behind when it is empty, or when what it holds is", () => {
+    const data = mount(`<p>a<template :if="on"></template><template :if="on"><template :if="deep">b</template></template>c</p>`, { on: true, deep: false })
+    expect(html()).toBe("<p>ac</p>")
+    data.deep = true
+    expect(html()).toBe("<p>abc</p>")
+    data.on = false
+    expect(html()).toBe("<p>ac</p>")
+    expect(container.querySelector("p")!.childNodes, "a, two :if anchors, c").toHaveLength(4)
+  })
+
+  it("repeats several elements per item, in a table too, and keeps their DOM on a reorder", () => {
+    const data = mount(`<table><tbody><template :each="row in rows" :key="row.id"><tr><td>{{ $index }}{{ row.name }}</td></tr><tr :if="row.note"><td>{{ row.note }}</td></tr></template></tbody></table>`, {
+      rows: [{ id: 1, name: "a", note: "n" }, { id: 2, name: "b" }, { id: 3, name: "c" }],
+    })
+    const cells = () => $$(container, "tbody > tr > td").map(td => td.textContent)
+    expect(cells()).toEqual(["0a", "n", "1b", "2c"])
+    const first = container.querySelector("tr")
+    data.rows = [data.rows[2], data.rows[0], data.rows[1]]
+    expect(cells()).toEqual(["0c", "1a", "n", "2b"])
+    expect($$(container, "tr")[1]).toBe(first)
+    // a new object under the same key re-runs the row, its :if included
+    data.rows = [{ id: 3, name: "C", note: "m" }, { id: 1, name: "A" }]
+    expect(cells()).toEqual(["0C", "m", "1A"])
+    expect($$(container, "tr")[2]).toBe(first)
+    data.rows = []
+    expect(cells()).toEqual([])
+    expect(messages()).toEqual([])
+  })
+
+  it("disposes what it rendered when it goes", () => {
+    let runs = 0
+    const data = mount(`<div><template :if="on"><b>{{ count(n) }}</b></template></div>`, { on: true, n: 0, count: () => ++runs })
+    expect(runs).toBe(1)
+    data.on = false
+    data.n = 1
+    expect(runs).toBe(1)
+  })
+
+  it("takes :with, on an :if and on an :each", () => {
+    mount(`<div><template :if="user" :with="user">{{ name }}</template><template :each="u in [user]" :with="u">{{ name }}</template></div>`, { user: { name: "ana" } })
+    expect(html()).toBe("<div>anaana</div>")
+  })
+
+  it("takes the spacers of a :window from its first element", () => {
+    mount(`<table><tbody><template :each="n in ns" :window="20"><tr><td>{{ n }}</td></tr></template></tbody></table>`, { ns: [1, 2] })
+    expect($$(container, "tbody > tr[aria-hidden]")).toHaveLength(2)
+    expect(container.querySelector("template")).toBeNull()
+  })
+
+  it("warns about an attribute that has no element to be put on", () => {
+    mount(`<div><template :if="on" class="x" @click="go()">a</template></div>`, { on: true })
+    expect(messages()).toEqual([expect.stringContaining("class, @click on <template :if> does nothing")])
   })
 
   it("warns that a slot filler's directive is dropped, and it is", () => {
@@ -1879,13 +1950,6 @@ describe("a directive on a nested <template>", () => {
     data.x = true
     expect(messages()).toContainEqual(expect.stringContaining("fills a slot only as a direct child"))
     expect(messages()).not.toContainEqual(expect.stringContaining("is ignored - a slot is filled"))
-  })
-
-  it("warns for :each too, which is the same misconception", () => {
-    container.appendChild(renderComponent(
-      parseComponent(`<ul><template :each="n in ns"><li>{{ n }}</li></template></ul>`), $reactive({ ns: [1, 2] })))
-
-    expect(messages()).toContainEqual(expect.stringContaining(":each on a nested <template> shows nothing"))
   })
 
   it("says nothing about a bare nested <template>, which is the legitimate use", () => {

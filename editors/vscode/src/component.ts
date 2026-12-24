@@ -578,7 +578,8 @@ const textOf = (text: string, def: ComponentDef, all: ComponentDef[]): string =>
 
 const EMIT_RE = /\$emit\(\s*(["'\`])([^"'\`\s$]+)\1\s*[,)]/g
 const ANY_EMIT_RE = /\$emit\(/g
-const SLOT_TAG_RE = /<slot\.([\w$-]+)/gi
+// <slot.header>, or <template is="slot.header"> where the parser allows no <slot>
+const SLOT_TAG_RE = /<(?:slot\.|template\s(?:[^>]*?\s)?is=["']?slot\.)([\w$-]+)/gi
 const camel = (name: string) => name.replace(/-(\w)/g, (_, c: string) => c.toUpperCase())
 
 // the events a component emits - every $emit("name") written in its scripts or

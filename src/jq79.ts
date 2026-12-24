@@ -8,7 +8,7 @@ import {
   COMPONENT_NAME_RE, COMPONENT_TAG_ATTR, CONTROL_ATTRS, EACH_PATTERN, EXPR_PARAMS, PRECOMPILED_PARAM, PRECOMPILED_QUEUE,
   componentTagName, functionText,
   assignment, declaredPropNames, defer, factoryBody, factoryParams, functionKey, isControlAttr, isSlotTag,
-  kebabToCamel, prepareSource, readSetupSignature, scopeHash, scopedBody, setupBody, setupParams, slotName, splitText, withBody,
+  kebabToCamel, prepareSource, readSetupSignature, resolveStandIn, scopeHash, scopedBody, setupBody, setupParams, slotName, splitText, withBody,
   type ParsedComponent, type ParsedFile, type TagBlock, type TemplateNode, type TextPart,
 } from "./source"
 
@@ -54,7 +54,7 @@ const elementToAST = (el: Element): TemplateNode => {
   const component = attrs[COMPONENT_TAG_ATTR]
   delete attrs[COMPONENT_TAG_ATTR]
   const foreign = ns !== null && ns !== HTML_NS
-  return {
+  return resolveStandIn({
     tag: foreign ? el.tagName : el.tagName.toLowerCase(),
     attrs,
     ...(component === undefined ? {} : { component }),
@@ -69,7 +69,7 @@ const elementToAST = (el: Element): TemplateNode => {
       }
       return []
     })
-  }
+  })
 }
 
 // evaluated with `with` (rather than passing scope keys as positional params)
@@ -2276,6 +2276,17 @@ const renderFromSkeleton = (plan: SkeletonPlan, scope: Record<string, any>, fx: 
   return root
 }
 
+// `<template :if>`, `<template :each>`: the children in place, and no element.
+// Between comments, like a <slot>, so the chunk has stable bounds even when it
+// renders nothing (see boundsOf). See RECORD/2026-12-24.templates-that-render.md
+const renderFragment = (node: TemplateNode, scope: Record<string, any>, fx: EffectScope, shadow: boolean): Node => {
+  const wrapper = document.createDocumentFragment()
+  wrapper.append(document.createComment("template"))
+  renderNodes(node.children, scope, fx, shadow, wrapper)
+  wrapper.append(document.createComment("/template"))
+  return wrapper
+}
+
 const renderNode = (node: TemplateNode, outerScope: Record<string, any>, fx: EffectScope, shadow: boolean): Node => {
   // :with applies to the element's own bindings (@events, :name) and its
   // whole subtree. On a :each element the item scope is already in place, so
@@ -2287,7 +2298,10 @@ const renderNode = (node: TemplateNode, outerScope: Record<string, any>, fx: Eff
   // happens to have a component named Slot in scope: the tag is the library's
   // now, and a name that resolved it away would be a very quiet surprise
   if (isSlotTag(node.tag)) return renderSlot(node, scope, fx, shadow)
-  if (node.tag === "template" && slotAttrOf(node) !== undefined) return misplacedSlotContent(node)
+  if (node.tag === "template" && node.ns === undefined) {
+    if (slotAttrOf(node) !== undefined) return misplacedSlotContent(node)
+    if (":if" in node.attrs || ":elseif" in node.attrs || ":else" in node.attrs) return renderFragment(node, scope, fx, shadow)
+  }
 
   const componentKey = componentKeyOf(node, scope)
   if (componentKey) return renderNestedComponent(componentKey, node, scope, fx, shadow)
@@ -2796,9 +2810,13 @@ const openWindow = (
   entries: () => EachEntry[]
 ): ListWindow => {
   // the spacers are the rows' own tag, so they are valid wherever rows are (a
-  // <tr> in a <tbody>, an <li> in a <ul>); a component row gets a <div>
+  // <tr> in a <tbody>, an <li> in a <ul>); a component row gets a <div>. A
+  // <template> has no element, so its first one is the row
   const spacer = () => {
-    const el = itemNode.component !== undefined || itemNode.tag.includes("-") ? document.createElement("div") : createFor(itemNode)
+    const row = itemNode.tag === "template" && itemNode.ns === undefined
+      ? itemNode.children.find((child): child is TemplateNode => typeof child !== "string")
+      : itemNode
+    const el = !row || row.component !== undefined || row.tag.includes("-") || isSlotTag(row.tag) ? document.createElement("div") : createFor(row)
     el.setAttribute("aria-hidden", "true")
     el.setAttribute("style", "height: 0px; margin: 0; padding: 0; border: 0; list-style: none; visibility: hidden")
     return el
@@ -2970,6 +2988,14 @@ const openWindow = (
   }
 }
 
+// one item of a list. Without its :each, a <template> looks like the native one,
+// so what it is has to be said here
+const renderItem = (node: TemplateNode, scope: Record<string, any>, fx: EffectScope, shadow: boolean): Node => {
+  if (node.tag !== "template" || node.ns !== undefined || slotAttrOf(node) !== undefined) return renderNode(node, scope, fx, shadow)
+  const withExpr = node.attrs[":with"]
+  return renderFragment(node, withExpr === undefined ? scope : createWithScope(withExpr, scope), fx, shadow)
+}
+
 const renderEach = (node: TemplateNode, scope: Record<string, any>, fx: EffectScope, shadow: boolean): Node => {
   const plan = eachPlanOf(node)
   if (!plan) return document.createComment(`invalid :each expression "${node.attrs[":each"]}"`)
@@ -3138,7 +3164,7 @@ const renderEach = (node: TemplateNode, scope: Record<string, any>, fx: EffectSc
         if (nestsScopes) Object.defineProperty(itemScope, OWNER, { value: itemFx })
         // bounds captured before the positioning pass inserts the entry: a
         // component entry is a fragment, which empties on insertion (see boundsOf)
-        const range = boundsOf(renderNode(itemNode, itemScope, itemFx, shadow))
+        const range = boundsOf(renderItem(itemNode, itemScope, itemFx, shadow))
         nextEntries.push({ key, item, scope: itemScope, fx: itemFx, range, pos: index })
         positions.push(-1)
       }
@@ -3241,28 +3267,25 @@ const warnOrphanBranch = (node: TemplateNode, afterClosedChain: boolean) => {
   )
 }
 
-// A directive on a *nested* <template> says something it does not mean, in two
-// different ways, and neither is a rendering bug to fix.
+// A directive on a *nested* <template> makes it render its children and no
+// element (renderFragment), which leaves two things that say what they do not do:
 //
-// Bare, the element is native and inert: its children live in .content and
-// never reach the page, so `<template :if="show"><li>uno</li></template>`
-// decides whether an empty <template> is inserted and shows nothing in either
-// state. With a :slot attribute the directive is not merely invisible but
-// *dropped* - partitionSlots finds the node by slotAttrOf and takes its
-// children as the slot's content, and nothing on that path looks at :if, so a
-// :slot filler renders whatever its condition says.
+// - with a :slot attribute the directive is *dropped*: partitionSlots finds the
+//   node by slotAttrOf and takes its children as the slot's content, and nothing
+//   on that path looks at :if, so a :slot filler renders whatever its condition
+//   says
+// - any other attribute (a class, an @event) has no element to be put on
 //
-// The directive is the discriminant, and nothing else is: a bare nested
-// <template> is the legitimate native use and must stay silent. A top-level one
-// never arrives here at all - parseComponentString lifts declarations out
-// before componentPartsFrom runs - so the position needs no exclusion.
-// See RECORD/2026-08-24.template-directive-warning.md
+// A bare nested <template> is the native inert one and must stay silent. A
+// top-level one never arrives here at all - parseComponentString lifts
+// declarations out before componentPartsFrom runs - so the position needs no
+// exclusion. See RECORD/2026-08-24.template-directive-warning.md
 const TEMPLATE_DIRECTIVES = [":if", ":elseif", ":else", ":each"]
+const FRAGMENT_ATTRS = new Set([...TEMPLATE_DIRECTIVES, ":key", ":window", ":with"])
 
 const warnTemplateDirective = (node: TemplateNode, parent: TemplateNode | undefined) => {
   // an HTML <template> only: inside an <svg> the tag is a plain namespaced
-  // element with ordinary children, so they render and the message below - that
-  // they live in a .content nobody reads - would be false
+  // element, which renders as itself, attributes and all
   if (node.tag !== "template" || node.ns !== undefined) return
   const directive = TEMPLATE_DIRECTIVES.find(attr => attr in node.attrs)
   if (directive === undefined) return
@@ -3281,10 +3304,13 @@ const warnTemplateDirective = (node: TemplateNode, parent: TemplateNode | undefi
     )
     return
   }
-  console.warn(
-    `jq79: ${directive} on a nested <template> shows nothing - a <template>'s children live in its .content ` +
-    `and never reach the page. Put ${directive} on the elements themselves`
-  )
+  const lost = Object.keys(node.attrs).filter(attr => attr !== SCOPE_ATTR && !FRAGMENT_ATTRS.has(attr))
+  if (lost.length) {
+    console.warn(
+      `jq79: ${lost.join(", ")} on <template ${directive}> does nothing - it renders its children and no element of its own. ` +
+      "Put it on an element inside"
+    )
+  }
 }
 
 // The directive names a `:` attribute can be a misspelling OF. Derived from

@@ -25,7 +25,7 @@
 // ---------------------------------------------------------------------------
 
 import { CHARACTER_REFERENCE_RE, decodeReference, isKnownReference } from "./html"
-import { COMPONENT_TAG_ATTR, prepareSource, scopeHash, type ParsedComponent, type ParsedFile, type TemplateNode } from "./source"
+import { COMPONENT_TAG_ATTR, prepareSource, resolveStandIn, scopeHash, type ParsedComponent, type ParsedFile, type TemplateNode } from "./source"
 
 const SVG_NS = "http://www.w3.org/2000/svg"
 
@@ -175,7 +175,7 @@ type Frame = {
 
 const finish = (node: BuildNode): TemplateNode => {
   const { [COMPONENT_TAG_ATTR]: component, ...attrs } = node.attrs
-  return {
+  return resolveStandIn({
     tag: node.tag,
     attrs,
     ...(component === undefined ? {} : { component }),
@@ -183,7 +183,7 @@ const finish = (node: BuildNode): TemplateNode => {
     children: node.children.flatMap((child): (TemplateNode | string)[] =>
       child === null ? [] : typeof child === "string" ? (child ? [child] : []) : [finish(child)]
     ),
-  }
+  })
 }
 
 type StartTag = { name: string; attrs: Record<string, string>; selfClosing: boolean; end: number }
