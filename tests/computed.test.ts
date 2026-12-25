@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
-import { $, Component79, $reactive, $computed, $raw } from "../src/jq79"
+import { $, Component79, $reactive, $computed, $raw, $batch } from "../src/jq79"
 
 describe("$computed", () => {
   it("holds get's result on .value and follows what it read", () => {
@@ -54,6 +54,25 @@ describe("$computed", () => {
     expect(get).toHaveBeenCalledTimes(2)
     expect(error).not.toHaveBeenCalled()
     error.mockRestore()
+  })
+
+  it("is current inside a batch when what changed is read by the ones it reads", () => {
+    const o = $reactive({ n: 1 })
+    const double = $computed(() => o.n * 2)
+    const triple = $computed(() => o.n * 3)
+    const get = vi.fn(() => double.value + triple.value)
+    const sum = $computed(get)
+    const text = $computed(() => `is ${sum.value}`)
+
+    get.mockClear()
+    $batch(() => {
+      o.n = 2
+      expect(text.value).toBe("is 10")
+      o.n = 3
+      expect(text.value).toBe("is 15")
+    })
+    expect(text.value).toBe("is 15")
+    expect(get).toHaveBeenCalledTimes(2)
   })
 
   it("wakes an effect that reads it, and only when the value changes", () => {
