@@ -878,6 +878,12 @@ const writeBody = (ts: typeof TS, out: Writer, text: string, plan: ScriptPlan, t
   // carries a rename between the script and the template
   if (!factory) {
     const names = returnedNames(ts, plan)
+    // …but only one that is assigned somewhere, and the template can be what
+    // assigns it: `let tab: "a" | "b" = "a"` with @click="tab = 'b'"
+    const annotated = file.statements.flatMap(statement =>
+      ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Let
+        ? statement.declarationList.declarations.flatMap(d => (d.type && ts.isIdentifier(d.name) ? [d.name.text] : [])) : [])
+    if (annotated.length) out.text(`\n;(() => { ${annotated.map(name => `${name} = null as any;`).join(" ")} })`)
     out.text(`\n;return { store: () => ({ `)
     const values = out.linkedPairs(names)
     out.text(` }), signature: __jq79Signature };`)
