@@ -1350,8 +1350,13 @@ export type Computed<T> = ReactiveDeepData<{ readonly value: T }>
 
 export const $computed = <T>(get: () => T): Computed<T> => {
   const box = $reactive({ value: undefined as T })
+  // The effect that computes lives in a store of its own. The paths an effect
+  // read don't say of which store they are, so in the box one that read the
+  // `value` of another $computed was woken by its own write to `value` -
+  // forever, when what it writes is a new object each time
+  const source = $reactive({})
   let self: Effect | null = null
-  box.$effect(() => {
+  source.$effect(() => {
     self ??= activeEffect
     let value: T
     try {
@@ -1374,7 +1379,12 @@ export const $computed = <T>(get: () => T): Computed<T> => {
   // runs in a batch) that writes and then reads what it derives would read the
   // old value. Its own run reading itself is left alone, as is a computed
   // nobody woke: `batched` is null or lacks it, and the read is a Map lookup
+  const dispose = () => {
+    source.$dispose()
+    box.$dispose()
+  }
   const read = (target: typeof box, key: string | symbol) => {
+    if (key === "$dispose") return dispose
     const owner = key === "value" && self && activeEffect !== self ? batched?.get(self) : undefined
     if (owner) {
       batched!.delete(self!)

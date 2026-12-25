@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest"
-import { $, Component79, $reactive, $computed } from "../src/jq79"
+import { $, Component79, $reactive, $computed, $raw } from "../src/jq79"
 
 describe("$computed", () => {
   it("holds get's result on .value and follows what it read", () => {
@@ -32,6 +32,28 @@ describe("$computed", () => {
     a.n = 10
     b.n = 20
     expect(sum.value).toBe(30)
+  })
+
+  // each had a `value` that the other's paths could not be told from: writing
+  // its own woke it again, 100 times, when the result is an object
+  it("follows another $computed, once per change", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {})
+    const cart = $reactive({ items: $raw([1, 2]) })
+    const doubled = $computed(() => $raw(cart.items.map(n => n * 2)))
+    const get = vi.fn(() => $raw(doubled.value.map(n => n + 1)))
+    const last = $computed(get)
+
+    expect(last.value).toEqual([3, 5])
+    expect(get).toHaveBeenCalledTimes(1)
+    cart.items = [3]
+    expect(last.value).toEqual([7])
+    expect(get).toHaveBeenCalledTimes(2)
+
+    last.$dispose()
+    cart.items = [4]
+    expect(get).toHaveBeenCalledTimes(2)
+    expect(error).not.toHaveBeenCalled()
+    error.mockRestore()
   })
 
   it("wakes an effect that reads it, and only when the value changes", () => {
