@@ -94,10 +94,11 @@ describe("$create", () => {
 })
 
 describe("isSafeUrl", () => {
-  it("allows http, https and mailto URLs", () => {
+  it("allows http, https, mailto and tel URLs", () => {
     expect(isSafeUrl("http://example.com")).toBe(true)
     expect(isSafeUrl("https://example.com/path")).toBe(true)
     expect(isSafeUrl("mailto:a@example.com")).toBe(true)
+    expect(isSafeUrl("tel:+34600000000")).toBe(true)
   })
 
   it("allows protocol-relative and relative URLs (resolved as http/https)", () => {
@@ -131,6 +132,17 @@ describe("sanitizeHTML", () => {
 
   it("strips disallowed tags entirely, including their content markup", () => {
     expect(sanitizeHTML('<p>safe</p><script>evil()</script>')).toBe("<p>safe</p>")
+  })
+
+  it("keeps definition lists, and phone links in them", () => {
+    const list = '<dl class="data"><div><dt>Phone</dt><dd><a href="tel:+34600000000" rel="noopener noreferrer">600</a></dd></div></dl>'
+    expect(sanitizeHTML(list)).toBe(list)
+  })
+
+  it("sanitizes what a definition list has, and its attributes", () => {
+    expect(sanitizeHTML(
+      '<dl onclick="evil()"><dt style="color: red">a<script>evil()</script></dt><dd id="x"><a href="javascript:evil()">b</a><svg><script>evil()</script></svg></dd></dl>'
+    )).toBe('<dl><dt>a</dt><dd><a rel="noopener noreferrer">b</a></dd></dl>')
   })
 
   it("drops disallowed attributes but keeps the element", () => {
