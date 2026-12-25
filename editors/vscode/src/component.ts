@@ -100,7 +100,23 @@ const openTagEnd = (text: string, from: number): number => {
 
 // a page, not a component: the runtime never reads one as a component, and
 // its scripts are the browser's
-const PAGE_RE = /<!doctype|<html[\s>]|<head[\s>]|<body[\s>]/i
+const isPage = (text: string): boolean => {
+  const tags = /<!--[\s\S]*?(?:-->|$)|<(!doctype|[a-z][^\s/>]*)/gi
+  for (let match; (match = tags.exec(text)); ) {
+    const tag = match[1]?.toLowerCase()
+    if (tag === undefined) continue
+    if (/^(?:!doctype|html|head|body)$/.test(tag)) return true
+    // not in an attribute, nor in what isn't markup
+    const end = openTagEnd(text, match.index)
+    if (end === -1) return false
+    tags.lastIndex = end
+    if (tag !== "script" && tag !== "style") continue
+    const close = text.slice(end).search(new RegExp(`</${tag}[\\s/>]`, "i"))
+    if (close === -1) return false
+    tags.lastIndex = end + close
+  }
+  return false
+}
 
 const TAG_RE = /<!--|<(\/?)(script|style|template)(?=[\s/>])/gi
 
@@ -115,7 +131,7 @@ const TAG_RE = /<!--|<(\/?)(script|style|template)(?=[\s/>])/gi
 // It also reads the element tree, where this only tracks <template> depth - so
 // a <script> inside some other element is taken here and not at runtime
 export const splitComponents = (text: string): ComponentDef[] => {
-  if (PAGE_RE.test(text)) return []
+  if (isPage(text)) return []
   const main: ComponentDef = { scripts: [], styles: [] }
   const components = [main]
   const names = new Set<string>()

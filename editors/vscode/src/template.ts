@@ -295,11 +295,15 @@ const freeNames = (ts: typeof TS, expr: string): string[] => {
   return [...used].filter(name => !bound.has(name))
 }
 const SKIP = new Set([":else", ":setup", ":mounted", ":each", ":with", ":slot", "name"])
+// what the runtime evaluates before the element's :with, so without its names
+const BEFORE_WITH = new Set([":if", ":elseif", ":key", ":window"])
 
 class TemplateWriter {
   // how many :with regions the writer is inside, and has opened
   private withDepth = 0
   private withCount = 0
+  // what the :each around the writer declare
+  private locals: string[] = []
   private names: Set<string>
   constructor(private ts: typeof TS, private out: Writer, private permissive: boolean, names: string[], private tags: GeneratedTemplate["tags"]) {
     this.names = new Set(names)
@@ -325,7 +329,7 @@ class TemplateWriter {
     }
     for (const a of el.attrs) {
       const name = a.name.toLowerCase()
-      if (name !== ":with" && name !== ":each" && (name.startsWith(":") || name.startsWith("@")) && !SKIP.has(name) && a.value?.trim()) read(a.value)
+      if (!BEFORE_WITH.has(name) && (name.startsWith(":") || name.startsWith("@")) && !SKIP.has(name) && a.value?.trim()) read(a.value)
     }
     el.children.forEach(walk)
     return found
@@ -388,6 +392,7 @@ class TemplateWriter {
     const standIn = is?.valueStart !== undefined && /^[A-Z][A-Za-z0-9]*$/.test(is.value ?? "") ? is : undefined
     const component = standIn !== undefined || /^[A-Z]/.test(el.tag) || el.tag.includes("-")
     let blocks = 0
+    const outside = this.locals.length
 
     // :each first: every other attribute of the element is read per item
     const each = attr(":each")
@@ -401,6 +406,7 @@ class TemplateWriter {
         this.out.text("] of __jq79Each(")
         group(3)
         this.out.text("\n)) {\nconst $index = 0 as number; $index;\n")
+        this.locals.push(...[match[1], match[2]].filter(name => name !== undefined))
         blocks++
       }
     }
@@ -410,25 +416,28 @@ class TemplateWriter {
     // Which keys the object has is the runtime's to know, so the names the
     // region reads are declared from it - typed by its key where it has one,
     // `any` where it doesn't - except the store's own and what the library
-    // provides ($event, $index, …)
+    // provides ($event, $index, …) and what an :each around declares
     const withAttr = attr(":with")
     if (withAttr?.value !== undefined && withAttr.valueStart !== undefined) {
+      for (const a of el.attrs) if (BEFORE_WITH.has(a.name.toLowerCase())) this.attribute(a, component)
       const w = `__w${this.withCount++}`
       this.out.text(`{\nconst ${w} = (`)
       this.copy(withAttr.decoded!)
-      this.out.text("\n);\n")
-      const names = [...this.readNames(el)].filter(name => !name.startsWith("$") && !this.names.has(name))
+      // the object is read outside the block that declares its names
+      this.out.text("\n);\n{\n")
+      const names = [...this.readNames(el)].filter(name => !name.startsWith("$") && !this.names.has(name) && !this.locals.includes(name))
       if (names.length) {
         this.out.text("let { ")
         this.out.linkedPairs(names)
         this.out.text(` } = ${w} as typeof ${w} & Record<string, any>;\n`)
       }
-      blocks++
+      blocks += 2
       this.withDepth++
     }
 
     if (component) this.componentTag(el, standIn?.value ?? el.tag, standIn?.valueStart ?? el.start + 1, standIn)
     for (const a of el.attrs) {
+      if (withAttr?.value !== undefined && BEFORE_WITH.has(a.name.toLowerCase())) continue
       if (a !== standIn && (!component || !isProp(a))) this.attribute(a, component)
     }
 
@@ -446,6 +455,7 @@ class TemplateWriter {
 
     if (bound) this.out.text("}\n")
     if (withAttr?.value !== undefined && withAttr.valueStart !== undefined) this.withDepth--
+    this.locals.length = outside
     this.out.text("}\n".repeat(blocks))
   }
 
