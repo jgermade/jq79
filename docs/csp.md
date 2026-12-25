@@ -198,5 +198,6 @@ safe mode stays on, so the page never falls back to eval.
 `true` or `{ nonce: true }`, as above.
 
 **`precompile(source)`**, from `jq79/precompile` — every function the runtime
-would build for a component, as `[params, body]` pairs, without rendering it.
+would build for a component, as `[params, body]` pairs, without rendering it (a
+script's has a third element, with its text).
 What the worker and the plugin are built on, for tooling of your own.

@@ -7,7 +7,7 @@ import { describe, it, expect, vi, afterEach } from "vitest"
 import { build, createLogger } from "vite"
 import { jq79 } from "../dev/vite"
 import { Component79 } from "../src/jq79"
-import { precompile } from "../src/precompile"
+import { functionKey, precompile } from "../src/precompile"
 
 // vitest runs from the repo root
 const fixture = (name: string) => resolve("tests/fixtures", name)
@@ -792,7 +792,7 @@ describe("jq79 vite plugin", () => {
         expect(code).toContain('await safeEval(Component79, "__JQ79_PRECOMPILED_URL__")')
       }
 
-      on.buildEnd.call(context)
+      await on.buildEnd.call(context)
       expect(emitted).toHaveLength(1)
       expect(emitted[0]).toMatchObject({ type: "asset", name: "jq79-precompiled.js" })
       // one push, holding both components' functions
@@ -800,7 +800,10 @@ describe("jq79 vite plugin", () => {
       expect(source.match(/__jq79precompiled = /g)).toHaveLength(1)
       expect(source).toContain("(self.__jq79precompiled = self.__jq79precompiled || []).push(")
       expect(source).toContain("Hello, ${name}!")
-      expect(source).toContain('$__import(\\"./user-card.html\\")')
+      expect(source).toContain('$__import("./user-card.html")')
+      // the text of the scripts is there once, as code, and not in the components
+      expect(source.split("Hello, ${name}!")).toHaveLength(2)
+      expect(codes.join("")).not.toContain("Hello, ${name}!")
 
       // the placeholder becomes the URL import.meta.ROLLUP_FILE_URL_<ref> would have rendered
       const chunk = { fileName: "assets/index-xyz.js" }
@@ -836,19 +839,19 @@ describe("jq79 vite plugin", () => {
         const on: any = jq79({ safeEval: true })
         on.buildStart.call(context)
         for (const file of order) await on.load.call(context, `${file}?jq79`)
-        on.buildEnd.call(context)
+        await on.buildEnd.call(context)
         return emitted[0]?.source as string | undefined
       }
       const registered = (source: string) => {
         const self: any = {}
         new Function("self", source)(self)
-        return self.__jq79precompiled.map(([params, body]: [string[], string]) => `${params.join(",")}\n${body}`)
+        return self.__jq79precompiled.map(([key]: [string]) => key)
       }
 
       const source = (await scriptFor([a, b]))!
       const keys = registered(source)
       const expected = new Set([...precompile(await readFile(a, "utf8")), ...precompile(await readFile(b, "utf8"))]
-        .map(([params, body]) => `${params.join(",")}\n${body}`))
+        .map(([params, body]) => functionKey(params, body)))
       expect(new Set(keys)).toEqual(expected)
       expect(keys).toHaveLength(expected.size) // `{{ name }}` is in both, and in the script once
       expect(await scriptFor([b, a])).toBe(source) // same sources, same bytes, same hash
@@ -879,7 +882,7 @@ describe("jq79 vite plugin", () => {
 
     // a lib build written to disk, every file where the chunk's
     // `new URL(asset, import.meta.url)` looks for it
-    const buildSafeApp = async (name: string, safeEval: any, entry = fixture("app.js")) => {
+    const buildSafeApp = async (name: string, safeEval: any, entry = fixture("app.js"), minify = false) => {
       const warnings: string[] = []
       const result: any = await build({
         configFile: false,
@@ -889,7 +892,7 @@ describe("jq79 vite plugin", () => {
         customLogger: { ...createLogger("silent"), warn: (message: string) => { warnings.push(message) } } as any,
         build: {
           write: false,
-          minify: false,
+          minify,
           lib: { entry, formats: ["es"], fileName: "app" },
         },
       })
@@ -900,6 +903,8 @@ describe("jq79 vite plugin", () => {
       const chunk = output.find((file: any) => file.type === "chunk")
       return {
         warnings,
+        code: chunk.code as string,
+        script: String(output.find((file: any) => file.type === "asset")?.source),
         assets: output.filter((file: any) => file.type === "asset").map((file: any) => file.fileName),
         load: () => import(`${pathToFileURL(join(dir, chunk.fileName)).href}?t=${Date.now()}`),
       }
@@ -957,6 +962,63 @@ describe("jq79 vite plugin", () => {
       expect(inline()).toEqual([]) // nothing built on the page
       expect(error).not.toHaveBeenCalled()
       Parent.destroy()
+    })
+
+    // every kind of script, without its text: what the runtime read off it has
+    // to come from the precompiled script. `$emit` and `name` are what a full
+    // minifier gets wrong under `with`: a parameter renamed to a name of the
+    // component's, and a read that looks unused
+    it.each([false, true])("safeEval: true - scripts ship compiled and nothing else (minify: %s)", async minify => {
+      const dir = join(BUNDLE_DIR, `scripts-src-${minify}`)
+      await mkdir(dir, { recursive: true })
+      await writeFile(join(dir, "all.html"), `
+        <script :setup="{ first, step = 1 + 1 }">
+          let name = "a"
+          let t = "mine"
+          let e = "also mine"
+          let runs = 0
+          const add = () => { name = name + first; $emit("added", name) }
+          $: { name; runs = $raw(untouched.n += 1) }
+          const total = step * 10
+        </script>
+        <script :setup :mounted>let late = "late " + first</script>
+        <template name="Made"><script>export default ({ from = "nobody" }, { $emit }) => ({ text: \`made by \${from}\`, spaces: "a   b" })</script><u>{{ text }}, {{ spaces }}</u></template>
+        <button @click="add()">{{ name }} {{ t }} {{ e }} {{ total }} {{ runs }}</button><i>{{ late }}</i><Made :from="first" /><Made />
+        <select><option>given to the page as source</option></select>`)
+      await writeFile(join(dir, "asks.html"), `<script :setup>const got = import("/served.js").catch(() => "none")</script><p>{{ typeof got }}</p>`)
+      await writeFile(join(dir, "app.js"), `import All from "./all.html"\nimport Asks from "./asks.html"\nexport { All, Asks }\n`)
+      const app = await buildSafeApp(`scripts-app-${minify}`, true, join(dir, "app.js"), minify)
+
+      expect(app.code).not.toContain("made by")
+      expect(app.code).not.toContain("mine")
+      expect(app.code).toContain("/served.js") // the page loads that one: its text stays, to be preloaded
+      expect(app.script.includes("anonymous($scope,$r) {") || app.script.includes("anonymous($scope,$r\n)")).toBe(!minify)
+
+      loadScripts()
+      const error = vi.spyOn(console, "error").mockImplementation(() => {})
+      const { All, Asks } = await app.load()
+      blockEval()
+      const container = document.createElement("div")
+      const heard: string[] = []
+      All.on("added", (event: any) => { heard.push(event.detail) })
+      ;(globalThis as any).untouched = { n: 0 }
+      All.mount(container, { first: "Ada" })
+      await new Promise(resolve => setTimeout(resolve))
+      const button = container.querySelector("button")!
+      const runs = (globalThis as any).untouched.n
+      expect(button.textContent).toBe(`a mine also mine 20 ${runs}`)
+      expect(container.querySelector("i")?.textContent).toBe("late Ada")
+      expect(Array.from(container.querySelectorAll("u"), u => u.textContent)).toEqual(["made by Ada, a   b", "made by nobody, a   b"])
+      button.click()
+      // the effect read `name`, and ran again for it
+      expect(button.textContent).toBe(`aAda mine also mine 20 ${runs + 1}`)
+      expect(heard).toEqual(["aAda"])
+      Asks.mount(container)
+      expect(container.querySelector("p")?.textContent).toBe("object")
+      expect(error).not.toHaveBeenCalled()
+      delete (globalThis as any).untouched
+      All.destroy()
+      Asks.destroy()
     })
 
     it("safeEval: true - a build warns about what doesn't compile, and the page renders it as eval would", async () => {

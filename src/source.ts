@@ -379,7 +379,34 @@ export const scopedBody = (expr: string, params: string[]): string | null => {
 }
 
 // a parameter name can't contain a newline, so the key is unambiguous
-export const functionKey = (params: string[], body: string): string => `${params.join(",")}\n${body}`
+export const fullKey = (params: string[], body: string): string => `${params.join(",")}\n${body}`
+
+// ...and short: what a precompiled function is registered under, so its text
+// is not shipped twice (RECORD/2026-12-25.smaller-precompiled.md). Two 32-bit
+// halves of cyrb53's mixing, 64 bits in all; a build with two texts under one
+// key says so (precompiledScript)
+export const functionKey = (params: string[], body: string): string => {
+  const text = fullKey(params, body)
+  let a = 0xdeadbeef
+  let b = 0x41c6ce57
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    a = Math.imul(a ^ code, 2654435761)
+    b = Math.imul(b ^ code, 1597334677)
+  }
+  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909)
+  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909)
+  return `${(b >>> 0).toString(36)}.${(a >>> 0).toString(36)}`
+}
+
+// what the runtime reads off a script's text besides the function: the names a
+// setup script declares, or a factory's props (null: no signature). It travels
+// with the function when the text doesn't
+export type ScriptFacts = { vars: string[] } | { props: PropDecl[] | null }
+
+// the attribute a build leaves on a <script> whose text it took out: the key
+// its function, and its facts, are registered under
+export const PRECOMPILED_ATTR = "precompiled"
 
 // a `:mounted` script is deferred by prepending the await on the code's own
 // first line, so deferring doesn't shift the lines devtools reports for it
@@ -411,11 +438,11 @@ export const readSetupSignature = (script: TagBlock): PropDecl[] | null => {
 export const declaredPropNames = (
   scripts: TagBlock[],
   signature: (script: TagBlock) => PropDecl[] | null,
-  factoryProps: (src: string) => PropDecl[] | null = parseFactoryProps,
+  factoryProps: (script: TagBlock) => PropDecl[] | null = script => parseFactoryProps(script.content),
 ): Set<string> => {
   const names = new Set<string>()
   scripts.forEach(script => {
-    const declarations = factoryProps(script.content) ?? signature(script)
+    const declarations = factoryProps(script) ?? signature(script)
     declarations?.forEach(({ name }) => names.add(name))
   })
   return names
@@ -433,8 +460,8 @@ export const SETUP_HELPER_NAMES = ["$", "$$", "$create", "$reactive", "$toRaw", 
 export const INSTANCE_HELPER_NAMES = ["$mounted", "$destroyed", "$attached", "$detached", "$computed", "$self", "$$self", "$emit", "$updateModel", "$slots", "$ctx", "$importAll"]
 
 // the global a precompiled script leaves its functions on, for the runtime to
-// drain: (self.__jq79precompiled = self.__jq79precompiled || []).push([params,
-// body, fn], ...) - a global rather than a call, so the script can load before
+// drain: (self.__jq79precompiled = self.__jq79precompiled || []).push([key,
+// fn], ...) - a global rather than a call, so the script can load before
 // the library or after it, and serve either build of it
 export const PRECOMPILED_QUEUE = "__jq79precompiled"
 

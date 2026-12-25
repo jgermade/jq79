@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest"
+import { functionKey } from "../src/source"
 
 // Component79.safeEval() is global and one-way, like the CSP it exists for, so
 // every case gets its own copy of the library: vi.resetModules() makes the
@@ -588,5 +589,21 @@ describe("component styles under safe mode", () => {
     const card = new Component79(CARD).mount(document.createElement("div"))
     expect(styleElements(document.head)).toBeGreaterThan(stylesBefore)
     card.destroy()
+  })
+})
+
+describe("precompiled entries", () => {
+  it("are read as [key, fn], and as the [params, body, fn] of an older service worker", async () => {
+    const { Component79 } = await freshLibrary()
+    const params = ["$scope", "$r"]
+    const body = (name: string) => `with ($scope) { return (${name}\n); }`
+    ;((globalThis as any)[QUEUE] ??= []).push(
+      [functionKey(params, body("isNew79")), () => "new"],
+      [params, body("isOld79"), () => "old"],
+    )
+    const container = document.createElement("div")
+    const component = new Component79("<p>{{ isNew79 }} {{ isOld79 }}</p>").mount(container, {})
+    expect(container.textContent).toContain("new old")
+    component.destroy()
   })
 })

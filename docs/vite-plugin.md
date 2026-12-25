@@ -47,7 +47,8 @@ same `.html` file works unchanged in all three delivery modes:
 
 The one thing the plugin can add is [`safeEval`](#safeeval--a-csp-without-unsafe-eval):
 every component's functions, precompiled into one script beside the bundle. The
-source still travels verbatim; the precompiled script sits next to it.
+source still travels verbatim, except in a build, where the text of its scripts
+is left out: they are already in the precompiled script.
 
 In a **build**, a component the plugin can read exactly as the browser would
 travels already parsed instead — see [`preparse`](#preparse--components-parsed-in-the-build).
@@ -306,7 +307,8 @@ downloads alongside your entry module. The runtime then never calls
 `new Function`: with `true`, anything that wasn't precompiled is reported in the
 console instead; with `{ nonce: true }`, it is built as a `<script>` carrying
 the page's nonce. The build reports an expression that doesn't compile, with
-its file.
+its file. With `build.minify` on, that file loses its whitespace and nothing
+else: under `with ($scope)`, a minifier can't tell which names are yours.
 
 In `vite dev` each component has a script of its own, so an edit reloads only
 that component's functions.
