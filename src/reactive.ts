@@ -1348,11 +1348,26 @@ export const createEffectScope = (scope: Record<string, any>, deep = false): Eff
 // instead (see RECORD/2026-10-01.computed.md)
 export type Computed<T> = ReactiveDeepData<{ readonly value: T }>
 
+// brings a $computed up to date in the middle of a batch: first the ones it
+// read, then itself if it is pending. `seen`: two may read the same third one
+type Settle = (seen: Set<Settle>) => void
+
+// where the $computed that is running notes the ones it reads
+let computing: Set<Settle> | null = null
+
 export const $computed = <T>(get: () => T): Computed<T> => {
   const box = $reactive({ value: undefined as T })
+  // The effect that computes lives in a store of its own. The paths an effect
+  // read don't say of which store they are, so in the box one that read the
+  // `value` of another $computed was woken by its own write to `value` -
+  // forever, when what it writes is a new object each time
+  const source = $reactive({})
   let self: Effect | null = null
-  box.$effect(() => {
+  let sources: Set<Settle> = new Set()
+  source.$effect(() => {
     self ??= activeEffect
+    const outer = computing
+    const own = computing = new Set<Settle>()
     let value: T
     try {
       value = get()
@@ -1361,6 +1376,9 @@ export const $computed = <T>(get: () => T): Computed<T> => {
       // `cart.items.push(x)` failing for code that has nothing to do with it
       console.error("jq79: error in $computed, keeping its last value", error)
       return
+    } finally {
+      computing = outer
+      sources = own
     }
     box.value = value
   })
@@ -1372,14 +1390,28 @@ export const $computed = <T>(get: () => T): Computed<T> => {
   // and it has not recomputed yet - it recomputes now, rather than hand back
   // the value from before the write. Without this, every event handler (which
   // runs in a batch) that writes and then reads what it derives would read the
-  // old value. Its own run reading itself is left alone, as is a computed
-  // nobody woke: `batched` is null or lacks it, and the read is a Map lookup
+  // old value. The ones it read go first: when the write is to what *they*
+  // read, they are the pending ones, and this one is only once they change.
+  // Its own run reading itself is left alone, as is a computed nobody woke
+  const settle: Settle = seen => {
+    if (activeEffect === self || seen.has(settle)) return
+    seen.add(settle)
+    sources.forEach(settleSource => settleSource(seen))
+    const owner = batched?.get(self!)
+    if (!owner) return
+    batched!.delete(self!)
+    // as the flush would: not if it was disposed while it waited
+    if (owner.has(self!)) self!.run()
+  }
+  const dispose = () => {
+    source.$dispose()
+    box.$dispose()
+  }
   const read = (target: typeof box, key: string | symbol) => {
-    const owner = key === "value" && self && activeEffect !== self ? batched?.get(self) : undefined
-    if (owner) {
-      batched!.delete(self!)
-      // as the flush would: not if it was disposed while it waited
-      if (owner.has(self!)) self!.run()
+    if (key === "$dispose") return dispose
+    if (key === "value") {
+      computing?.add(settle)
+      if (batched?.size && self) settle(new Set())
     }
     return (target as any)[key]
   }

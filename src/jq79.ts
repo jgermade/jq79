@@ -5,11 +5,11 @@ import { $reactive, $toRaw, $raw, $computed, $batch, $tick, untracked, createEff
 import type { ReactiveDeepData, EffectScope } from "./reactive"
 import { transformSetupScript, transformFactoryScript, parsePropsPattern, parseFactoryProps, preloadSpecifiers, type PropDecl } from "./transform"
 import {
-  COMPONENT_NAME_RE, COMPONENT_TAG_ATTR, CONTROL_ATTRS, EACH_PATTERN, EXPR_PARAMS, PRECOMPILED_PARAM, PRECOMPILED_QUEUE,
+  COMPONENT_NAME_RE, COMPONENT_TAG_ATTR, CONTROL_ATTRS, EACH_PATTERN, EXPR_PARAMS, PRECOMPILED_ATTR, PRECOMPILED_PARAM, PRECOMPILED_QUEUE,
   componentTagName, functionText,
-  assignment, declaredPropNames, defer, factoryBody, factoryParams, functionKey, isControlAttr, isSlotTag,
+  assignment, declaredPropNames, defer, factoryBody, factoryParams, fullKey, functionKey, isControlAttr, isSlotTag,
   kebabToCamel, prepareSource, readSetupSignature, resolveStandIn, scopeHash, scopedBody, setupBody, setupParams, slotName, splitText, withBody,
-  type ParsedComponent, type ParsedFile, type TagBlock, type TemplateNode, type TextPart,
+  type ParsedComponent, type ParsedFile, type ScriptFacts, type TagBlock, type TemplateNode, type TextPart,
 } from "./source"
 
 export { $, $$, $create } from "./dom"
@@ -101,8 +101,8 @@ const compiled = new Map<string, CompiledExpr>()
 // is `new Function`, exactly as it always was. Two things stand in front of it:
 //
 // - precompiled functions, which scripts the browser loaded *as code* push onto
-//   a global queue, keyed by the very (params, body) the runtime would have
-//   handed `new Function` - so a hit is the same function by construction. A
+//   a global queue, keyed by a hash of the very (params, body) the runtime would
+//   have handed `new Function` - so a hit is the same function. A
 //   global rather than a call, so such a script can load before the library or
 //   after it, and serve either build of it (the module, or the CDN global)
 // - safe mode (Component79.safeEval()), in which the runtime never calls
@@ -116,10 +116,21 @@ const compiled = new Map<string, CompiledExpr>()
 // ---------------------------------------------------------------------------
 
 // `fn: null` is a body that did not compile, cached as the syntax error it is
-type PrecompiledEntry = [params: string[], body: string, fn: Function | null]
-
+type PrecompiledEntry = [key: string, fn: Function | null, facts?: ScriptFacts]
+// as they were before 0.11: a jq79-sw.js copied to a site may be older than this
+type OldPrecompiledEntry = [params: string[], body: string, fn: Function | null]
 
 const precompiled = new Map<string, Function | null>()
+// what a script's text said, for the scripts that ship without it
+const scriptFacts = new Map<string, ScriptFacts>()
+// each text is hashed once: a setup script is looked up once per instance
+const hashedKeys = new Map<string, string>()
+const keyFor = (params: string[], body: string): string => {
+  const text = fullKey(params, body)
+  let key = hashedKeys.get(text)
+  if (key === undefined) hashedKeys.set(text, key = functionKey(params, body))
+  return key
+}
 let safeEvalOn = false
 // set by safeEval({ nonce: true }), and then never unset: safe mode is one-way
 let safeEvalNonce: string | undefined
@@ -137,17 +148,27 @@ const notPrecompiled = () => new SafeEvalMiss(
   "Safe mode never builds code at runtime: the component's precompiled functions did not reach the page."
 )
 
+const drainPrecompiled = () => {
+  const queue = (globalThis as any)[PRECOMPILED_QUEUE]
+  if (!Array.isArray(queue) || queue.length === 0) return
+  for (const entry of queue.splice(0) as (PrecompiledEntry | OldPrecompiledEntry)[]) {
+    if (typeof entry[0] !== "string") {
+      const [params, body, fn] = entry as OldPrecompiledEntry
+      precompiled.set(functionKey(params, body), fn)
+      continue
+    }
+    const [key, fn, facts] = entry as PrecompiledEntry
+    precompiled.set(key, fn)
+    if (facts) scriptFacts.set(key, facts)
+  }
+}
+
 // drains the queue first: a precompiled script may have loaded since the last
 // lookup. With nothing registered - every page that never precompiled anything
 // - the answer is known without building a key
 const lookupPrecompiled = (params: string[], body: string): Function | null | undefined => {
-  const queue = (globalThis as any)[PRECOMPILED_QUEUE]
-  if (Array.isArray(queue) && queue.length > 0) {
-    for (const [entryParams, entryBody, fn] of queue.splice(0) as PrecompiledEntry[]) {
-      precompiled.set(functionKey(entryParams, entryBody), fn)
-    }
-  }
-  return precompiled.size === 0 ? undefined : precompiled.get(functionKey(params, body))
+  drainPrecompiled()
+  return precompiled.size === 0 ? undefined : precompiled.get(keyFor(params, body))
 }
 
 // `suffix` goes to `new Function` only and is not part of the key: it is the
@@ -230,7 +251,7 @@ const buildWithNonce = (params: string[], body: string, suffix: string, nonce: s
   }
   const fn = (script as any)[NONCE_BUILT]
   if (typeof fn === "function") {
-    precompiled.set(functionKey(params, body), fn)
+    precompiled.set(keyFor(params, body), fn)
     return fn
   }
   if (syntaxError !== undefined) throw syntaxError
@@ -4083,7 +4104,8 @@ const resolveSpecifier = (spec: string, filename: string | undefined): string =>
 // where a script block came from: the component's filename, and its index
 // among the component's scripts (two scripts in one file need distinct names,
 // or devtools shows only one of them)
-type ScriptLocation = { filename?: string; index?: number }
+// `key`: of the function of a script whose text a build took out
+type ScriptLocation = { filename?: string; index?: number; key?: string }
 
 // what running a script tells its caller: the promise it settles through, and
 // whether it already finished on this stack. `sync` is the fast path the render
@@ -4098,6 +4120,13 @@ const sourceUrlComment = (filename: string | undefined, index: number): string =
 // script that doesn't compile always has - but saying which script, and why
 const compileScript = (params: string[], body: string, at: ScriptLocation): Function => {
   try {
+    // the text isn't here to hash: the build left its key
+    if (at.key !== undefined) {
+      drainPrecompiled()
+      const fn = precompiled.get(at.key)
+      if (!fn) throw notPrecompiled()
+      return fn
+    }
     return makeFunction(params, body, sourceUrlComment(at.filename, at.index ?? 0))
   } catch (error) {
     if (!(error instanceof SafeEvalMiss)) throw error
@@ -4312,6 +4341,31 @@ const setupTransformOf = memoByText(src => {
   Object.freeze(transform.vars)
   return Object.freeze(transform)
 })
+
+// the same, off a script - whose text a build may have taken out, leaving the
+// key of its function. What the text said is registered with that function
+const factsOf = (script: TagBlock): ScriptFacts | undefined => {
+  const key = script.attrs[PRECOMPILED_ATTR]
+  if (key === undefined) return undefined
+  drainPrecompiled()
+  // not there: the script says so when it runs (see compileScript)
+  return scriptFacts.get(key) ?? { vars: [] }
+}
+const scriptFactoryProps = (script: TagBlock): PropDecl[] | null => {
+  const facts = factsOf(script)
+  if (facts) return "props" in facts ? facts.props : null
+  return factoryPropsOf(script.content)
+}
+const scriptFactoryCode = (script: TagBlock): string | null => {
+  const facts = factsOf(script)
+  if (facts) return "props" in facts ? "" : null
+  return factoryCodeOf(script.content)
+}
+const scriptTransform = (script: TagBlock): { vars: string[]; code: string } => {
+  const facts = factsOf(script)
+  if (facts) return { vars: "vars" in facts ? facts.vars : [], code: "" }
+  return setupTransformOf(script.content)
+}
 const signatureOf = memoByText(src => freezeProps(readSetupSignature({ attrs: { ":setup": src }, content: "" })))
 
 const setupSignature = (script: TagBlock): PropDecl[] | null => {
@@ -4354,7 +4408,7 @@ const warnUnreadableSignature = (script: TagBlock, pattern: string) => {
 const declaredPropSet = (scripts: TagBlock[]): Set<string> | null => {
   let names: Set<string> | null = null
   scripts.forEach(script => {
-    const declarations = factoryPropsOf(script.content) ?? setupSignature(script)
+    const declarations = scriptFactoryProps(script) ?? setupSignature(script)
     if (!declarations) return
     const into = (names ??= new Set())
     declarations.forEach(({ name }) => into.add(name))
@@ -5241,7 +5295,7 @@ export class Component79 {
     // what this component can see of its file's other components, and which of
     // its declared props arrived empty - both decided by the signature, before
     // the store exists (see siblingsInScope / UNFILLED_PROPS)
-    const declared = declaredPropNames(this.scripts, setupSignature, factoryPropsOf)
+    const declared = declaredPropNames(this.scripts, setupSignature, scriptFactoryProps)
     const siblingScope = siblingsInScope(this.siblings, declared)
     const raw: Record<string, any> = siblingScope
       ? Object.assign(Object.create(siblingScope), data)
@@ -5514,9 +5568,9 @@ export class Component79 {
       // scriptScope's `has` declines any name that is a helper, so the
       // parameter is what the name resolves to
       const instanceHelpers = { $mounted, $destroyed, $attached, $detached, $computed: $instanceComputed, $self, $$self, ...injected, $ctx, $importAll, ...siblingScope }
-      const at: ScriptLocation = { filename: this.filename, index }
+      const at: ScriptLocation = { filename: this.filename, index, key: script.attrs[PRECOMPILED_ATTR] }
       const deferred = ":mounted" in script.attrs
-      const factoryCode = factoryCodeOf(script.content)
+      const factoryCode = scriptFactoryCode(script)
       const run = ((): ScriptRun => {
         if (factoryCode !== null) {
           // a factory publishes its names by returning them, so one that yields
@@ -5531,11 +5585,11 @@ export class Component79 {
               "so none of its bindings exist yet - await $mounted() inside the factory instead."
             )
           }
-          declareProps(store, factoryPropsOf(script.content))
+          declareProps(store, scriptFactoryProps(script))
           const body = deferred ? defer(factoryCode) : factoryCode
           return runFactoryScript(body, store, run => fx.effect(run), instanceHelpers, $import, at)
         }
-        const { vars, code } = setupTransformOf(script.content)
+        const { vars, code } = scriptTransform(script)
         declareProps(store, setupSignature(script))
         // pre-declare script vars on the store so `with` resolves assignments
         // to them (and reads of them) through the reactive proxy

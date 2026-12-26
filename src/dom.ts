@@ -66,7 +66,7 @@ export const $create = (tag: string, attrs: Record<string, any> = {}): HTMLEleme
 };
 
 const ALLOWED_TAGS = new Set([
-  'a', 'b', 'i', 'em', 'strong', 'p', 'br', 'ul', 'ol', 'li',
+  'a', 'b', 'i', 'em', 'strong', 'p', 'br', 'ul', 'ol', 'li', 'dl', 'dt', 'dd',
   'blockquote', 'code', 'pre', 'span', 'div', 'h1', 'h2', 'h3',
   'h4', 'h5', 'h6', 'img'
 ]);
@@ -77,7 +77,7 @@ const ALLOWED_ATTR: Record<string, Set<string>> = {
   '*': new Set(['class']), // atributos permitidos en cualquier tag
 };
 
-const SAFE_URL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:']);
+const SAFE_URL_PROTOCOLS = new Set(['http:', 'https:', 'mailto:', 'tel:']);
 
 export function isSafeUrl(value: string): boolean {
   try {
@@ -120,7 +120,7 @@ function compileHostPattern(pattern: string): HostPattern | null {
 // compila una lista de patrones (string separado por comas, o array) en un
 // predicado AllowUrl. El puerto comparado es el *efectivo* de la URL (el
 // explícito, o el del esquema), así "germade.dev:443" casa https://germade.dev.
-// Una URL sin host (mailto:) no casa ningún patrón: los patrones hablan de
+// Una URL sin host (mailto:, tel:) no casa ningún patrón: los patrones hablan de
 // hosts - la forma función de la política puede admitirla si quiere
 export const allowedHosts = (patterns: string | string[]): AllowUrl => {
   const compiled = (Array.isArray(patterns) ? patterns : patterns.split(','))

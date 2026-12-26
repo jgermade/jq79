@@ -2,7 +2,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { describe, it, expect, afterEach } from "vitest"
 import { precompiledResponse, parsesAsOneFunction } from "../src/sw"
-import { precompile, precompiledScript } from "../src/precompile"
+import { functionKey, precompile, precompiledScript } from "../src/precompile"
 
 // jq79-sw.js, the service worker behind `await Component79.safeEval()` without
 // a bundler (RECORD/2026-09-23.no-unsafe-eval.md). What it answers is tested
@@ -50,8 +50,8 @@ describe("the worker's answer", () => {
     expect(asked).toEqual(["http://site.test/cards/user-card.html"])
     expect(response.headers.get("Content-Type")).toBe("text/javascript")
     const { __jq79precompiled: registered } = run(await response.text())
-    expect(registered.map(([params, body]: [string[], string]) => [params, body])).toEqual(precompile(source))
-    registered.forEach(([, , fn]: [unknown, unknown, unknown]) => expect(typeof fn).toBe("function"))
+    expect(registered.map(([key]: [string]) => key)).toEqual(precompile(source).map(([params, body]) => functionKey(params, body)))
+    registered.forEach(([, fn]: [unknown, unknown]) => expect(typeof fn).toBe("function"))
   })
 
   it("asks for the same URL minus its own parameter, and keeps the component's", async () => {
@@ -70,9 +70,9 @@ describe("the worker's answer", () => {
     const { fetchSource } = serving({ "/card.html": "<p>{{ a b }}</p><b>{{ ok }}</b>" })
     const response = await precompiledResponse(new URL("http://site.test/card.html?jq79-precompiled="), fetchSource)
     const { __jq79precompiled: registered } = run(await response.text())
-    const byBody = new Map(registered.map(([, body, fn]: [unknown, string, unknown]) => [body, fn]))
-    expect(byBody.get("with ($scope) { return (a b\n); }")).toBeNull()
-    expect(typeof byBody.get("with ($scope) { return (ok\n); }")).toBe("function")
+    const byKey = new Map(registered as [string, unknown][])
+    expect(byKey.get(functionKey(["$scope", "$r"], "with ($scope) { return (a b\n); }"))).toBeNull()
+    expect(typeof byKey.get(functionKey(["$scope", "$r"], "with ($scope) { return (ok\n); }"))).toBe("function")
   })
 
   // An expression is the component author's text - or whoever managed to put a
@@ -91,8 +91,8 @@ describe("the worker's answer", () => {
     const response = await precompiledResponse(new URL("http://site.test/evil.html?jq79-precompiled="), fetchSource)
     const page = run(await response.text())
     expect(page.__pwned).toBeUndefined()
-    const byBody = new Map(page.__jq79precompiled.map(([, body, fn]: [unknown, string, unknown]) => [body, fn]))
-    expect(typeof byBody.get("with ($scope) { return (ok\n); }")).toBe("function")
+    const byKey = new Map(page.__jq79precompiled as [string, unknown][])
+    expect(typeof byKey.get(functionKey(["$scope", "$r"], "with ($scope) { return (ok\n); }"))).toBe("function")
   })
 
   it("checks with a parser what new Function would check - over every component in the tutorial and the fixtures", () => {

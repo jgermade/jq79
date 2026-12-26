@@ -5,7 +5,10 @@ import type { Plugin, ResolvedConfig } from "vite"
 // by package name rather than ../src: this file's types are emitted with dev/
 // as their root, and the generator is the runtime's own code - resolved through
 // the package's exports (external in the build, aliased to src in the tests)
-import { precompile, precompiledScript, readComponent, type ParsedFile } from "jq79/precompile"
+import {
+  PRECOMPILED_ATTR, functionKey, precompile, precompiledScript, preloadSpecifiers, readComponent,
+  type ParsedFile, type PrecompiledScript,
+} from "jq79/precompile"
 
 // Vite plugin: import .html single-file components as modules.
 //
@@ -136,16 +139,16 @@ const safeEvalOptions = (option: Jq79PluginOptions["safeEval"]): { nonce?: boole
 const SCOPED_BODY_RE = /^(?:let \$t;| return \()/
 
 // one precompiled function, and whether it parses
-type CheckedFunction = [params: string[], body: string, parses: boolean]
+type CheckedFunction = [params: string[], body: string, parses: boolean, script?: PrecompiledScript]
 
 // a component's precompiled functions, each compiled here first - node can,
 // where the page may not - so a script holds only functions that parse; one
 // that doesn't ships as null, and the build says so, once, with its file
 const componentFunctions = (source: string, warn: (message: string) => void): CheckedFunction[] =>
-  precompile(source).map(([params, body]) => {
+  precompile(source).map(([params, body, script]) => {
     try {
       new Function(...params, body)
-      return [params, body, true]
+      return [params, body, true, script]
     } catch (error) {
       if (!SCOPED_BODY_RE.test(body)) warn(`${(error as Error).message}, in: ${body.length > 120 ? `${body.slice(0, 120)}…` : body}`)
       return [params, body, false]
@@ -164,9 +167,38 @@ const registeringScript = (functions: CheckedFunction[]): string => {
     if (!unique.has(key)) unique.set(key, fn)
   }
   return precompiledScript(
-    [...unique.values()].map(([params, body]) => [params, body]),
+    [...unique.values()].map(([params, body, , script]) => [params, body, script]),
     (params, body) => unique.get(JSON.stringify([params, body]))?.[2] ?? false
   )
+}
+
+// a build's component without the text of its scripts: their functions are in
+// the precompiled script, so each one keeps only the key of its own
+// (RECORD/2026-12-25.smaller-precompiled.md). The text stays where something
+// still reads it: it doesn't parse, it imports something the runtime loads and
+// preloads, or it is there twice and is not the same function both times
+const withoutScripts = (source: string, functions: CheckedFunction[], include: RegExp): string => {
+  const bundled = new Set(hoistableImports(source, include))
+  const keys = new Map<string, string | null>()
+  for (const [params, body, parses, script] of functions) {
+    if (!script) continue
+    const stays = !parses || preloadSpecifiers(script.content).some(({ spec, kind }) => kind !== "component" || !bundled.has(spec))
+    keys.set(script.content, stays || keys.has(script.content) ? null : functionKey(params, body))
+  }
+  return source.replace(SCRIPT_BLOCK_RE, (block, attrs: string, content: string) => {
+    const key = keys.get(content)
+    return key ? `<script${attrs} ${PRECOMPILED_ATTR}="${key}"></script>` : block
+  })
+}
+
+// only whitespace: a minifier that renames or drops what looks unused breaks
+// code that runs under `with ($scope)`, where any name may be the component's
+const withoutWhitespace = async (script: string): Promise<string> => {
+  type Minify = (file: string, code: string, options: unknown) => Promise<{ code: string; errors: unknown[] }>
+  const vite = (await import("vite")) as unknown as { minify?: Minify }
+  if (!vite.minify) return (await transformWithEsbuild(script, PRECOMPILED_ASSET, { minifyWhitespace: true, sourcemap: false })).code
+  const { code, errors } = await vite.minify(PRECOMPILED_ASSET, script, { module: false, mangle: false, compress: false })
+  return errors.length > 0 ? script : code
 }
 
 type BundleFile = { type: string; fileName: string; moduleIds?: string[]; imports?: string[] }
@@ -622,8 +654,7 @@ const compileScriptBlocks = async (source: string, file: string): Promise<string
 // module carries that instead of the source and builds the component with
 // Component79.parsed, and has no hot branch: a build has no HMR, and the source
 // would only ride along unread
-const componentModule = (source: string, include: RegExp, filename: string, precompiled?: string, parsed?: ParsedFile | null): string => {
-  const hoisted = hoistableImports(source, include)
+const componentModule = (source: string, include: RegExp, filename: string, precompiled?: string, parsed?: ParsedFile | null, hoisted = hoistableImports(source, include)): string => {
   const imports = hoisted
     .map((spec, i) =>
       include.test(spec)
@@ -757,9 +788,10 @@ export function jq79(options: Jq79PluginOptions = {}): Plugin {
 
       // a build ships the file parsed, where the strict reader can read it
       // exactly; anything it can't ships as source, the way dev always does
-      const parsed = preparse && config?.command === "build" ? parsedFile(source) : null
-
-      if (!safeEval) return { code: componentModule(source, include, filename, undefined, parsed), map: null }
+      if (!safeEval) {
+        const parsed = preparse && config?.command === "build" ? parsedFile(source) : null
+        return { code: componentModule(source, include, filename, undefined, parsed), map: null }
+      }
 
       // the component's functions, compiled after its TypeScript and styles are:
       // the runtime compiles what reaches it, and this is what reaches it
@@ -774,8 +806,11 @@ export function jq79(options: Jq79PluginOptions = {}): Plugin {
       } else {
         buildFunctions.set(file, functions)
         url = JSON.stringify(PRECOMPILED_URL_PLACEHOLDER)
+        const shipped = withoutScripts(source, functions, include)
+        const parsed = preparse ? parsedFile(shipped) : null
+        return { code: componentModule(shipped, include, filename, url, parsed, hoistableImports(source, include)), map: null }
       }
-      return { code: componentModule(source, include, filename, url, parsed), map: null }
+      return { code: componentModule(source, include, filename, url), map: null }
     },
 
     buildStart() {
@@ -788,14 +823,18 @@ export function jq79(options: Jq79PluginOptions = {}): Plugin {
     // cleared in buildStart, so a watch rebuild that doesn't load a module again
     // keeps its functions. Sorted by file, so the same sources make the same
     // bytes, and the same hash
-    buildEnd(error) {
+    async buildEnd(error) {
       if (!safeEval || error || config?.command === "serve") return
       const inGraph = new Set<string>()
       for (const id of this.getModuleIds()) if (id.endsWith(COMPONENT_QUERY)) inGraph.add(id.slice(0, -COMPONENT_QUERY.length))
       for (const file of buildFunctions.keys()) if (!inGraph.has(file)) buildFunctions.delete(file)
       if (buildFunctions.size === 0) return
       const functions = [...buildFunctions.keys()].sort().flatMap(file => buildFunctions.get(file)!)
-      precompiledRef = this.emitFile({ type: "asset", name: PRECOMPILED_ASSET, source: registeringScript(functions) })
+      const script = registeringScript(functions)
+      precompiledRef = this.emitFile({
+        type: "asset", name: PRECOMPILED_ASSET,
+        source: config?.build?.minify ? await withoutWhitespace(script) : script,
+      })
     },
 
     // the placeholder, as what import.meta.ROLLUP_FILE_URL_<ref> renders to:

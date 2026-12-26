@@ -100,7 +100,23 @@ const openTagEnd = (text: string, from: number): number => {
 
 // a page, not a component: the runtime never reads one as a component, and
 // its scripts are the browser's
-const PAGE_RE = /<!doctype|<html[\s>]|<head[\s>]|<body[\s>]/i
+const isPage = (text: string): boolean => {
+  const tags = /<!--[\s\S]*?(?:-->|$)|<(!doctype|[a-z][^\s/>]*)/gi
+  for (let match; (match = tags.exec(text)); ) {
+    const tag = match[1]?.toLowerCase()
+    if (tag === undefined) continue
+    if (/^(?:!doctype|html|head|body)$/.test(tag)) return true
+    // not in an attribute, nor in what isn't markup
+    const end = openTagEnd(text, match.index)
+    if (end === -1) return false
+    tags.lastIndex = end
+    if (tag !== "script" && tag !== "style") continue
+    const close = text.slice(end).search(new RegExp(`</${tag}[\\s/>]`, "i"))
+    if (close === -1) return false
+    tags.lastIndex = end + close
+  }
+  return false
+}
 
 const TAG_RE = /<!--|<(\/?)(script|style|template)(?=[\s/>])/gi
 
@@ -115,7 +131,7 @@ const TAG_RE = /<!--|<(\/?)(script|style|template)(?=[\s/>])/gi
 // It also reads the element tree, where this only tracks <template> depth - so
 // a <script> inside some other element is taken here and not at runtime
 export const splitComponents = (text: string): ComponentDef[] => {
-  if (PAGE_RE.test(text)) return []
+  if (isPage(text)) return []
   const main: ComponentDef = { scripts: [], styles: [] }
   const components = [main]
   const names = new Set<string>()
@@ -862,6 +878,12 @@ const writeBody = (ts: typeof TS, out: Writer, text: string, plan: ScriptPlan, t
   // carries a rename between the script and the template
   if (!factory) {
     const names = returnedNames(ts, plan)
+    // …but only one that is assigned somewhere, and the template can be what
+    // assigns it: `let tab: "a" | "b" = "a"` with @click="tab = 'b'"
+    const annotated = file.statements.flatMap(statement =>
+      ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Let
+        ? statement.declarationList.declarations.flatMap(d => (d.type && ts.isIdentifier(d.name) ? [d.name.text] : [])) : [])
+    if (annotated.length) out.text(`\n;(() => { ${annotated.map(name => `${name} = null as any;`).join(" ")} })`)
     out.text(`\n;return { store: () => ({ `)
     const values = out.linkedPairs(names)
     out.text(` }), signature: __jq79Signature };`)

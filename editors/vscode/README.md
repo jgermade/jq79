@@ -118,6 +118,7 @@ runtime evaluates it against: the component's store, typed by its scripts.
 | any expression | the store: props, top-level `let`/`const`/`var`, `$:` targets, a factory's returned bindings, sibling components; `$emit`, `$updateModel`, `$slots`; the globals |
 | `:each="item, i in list"` | `item` and `i` (the index, or an object's key) and `$index`, inside the element only |
 | `@event="…"` | `$event`, typed by the event's name (`MouseEvent` for `click`), a `CustomEvent` for any other (a component's `$emit`); its `target` is `any`, for `$event.target.value`. An inline arrow's parameter is typed the same way |
+| `:if`, `:elseif`, `:else` | the condition, which narrows types in the element and in the rest of its chain: `brand.name` is right inside `:if="brand"` |
 | `:with="obj"` | the object's keys, typed from it where it has them |
 | `:slot="{ item }"`, `<template :slot.row="{ row }">` | those names, in the content they fill |
 | `:user` / `...user` | the name they read |

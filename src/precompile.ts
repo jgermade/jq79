@@ -1,11 +1,11 @@
 import { parseHTML, type HTMLNode, type HTMLElementNode } from "./html"
 import { transformSetupScript, transformFactoryScript, parsePropsPattern, parseFactoryProps } from "./transform"
 import {
-  COMPONENT_NAME_RE, COMPONENT_TAG_ATTR, EACH_PATTERN, EXPR_PARAMS, INSTANCE_HELPER_NAMES, PRECOMPILED_QUEUE,
+  COMPONENT_NAME_RE, COMPONENT_TAG_ATTR, EACH_PATTERN, EXPR_PARAMS, INSTANCE_HELPER_NAMES, PRECOMPILED_ATTR, PRECOMPILED_QUEUE,
   SETUP_HELPER_NAMES, functionText,
-  assignment, declaredPropNames, defer, factoryBody, factoryParams, functionKey, isControlAttr, isSlotTag,
+  assignment, declaredPropNames, defer, factoryBody, factoryParams, fullKey, functionKey, isControlAttr, isSlotTag,
   kebabToCamel, prepareSource, readSetupSignature, resolveStandIn, scopedBody, setupBody, setupParams, splitText, withBody,
-  type TagBlock, type TemplateNode,
+  type ScriptFacts, type TagBlock, type TemplateNode,
 } from "./source"
 
 // ---------------------------------------------------------------------------
@@ -31,7 +31,14 @@ import {
 // the runtime actually compiles
 // ---------------------------------------------------------------------------
 
-export type Precompiled = [params: string[], body: string]
+export type Precompiled = [params: string[], body: string, script?: PrecompiledScript]
+
+// on a function that is a whole <script>: its text as written, and what else
+// the runtime reads off it
+export type PrecompiledScript = { content: string; facts: ScriptFacts }
+
+export { functionKey, PRECOMPILED_ATTR }
+export { preloadSpecifiers } from "./transform"
 
 const isElementNode = (node: HTMLNode): node is HTMLElementNode => typeof node !== "string"
 
@@ -61,6 +68,7 @@ const componentKeyCandidates = (node: TemplateNode, known: string[]): string[] =
   return [...keys]
 }
 
+type AddFunction = (params: string[], body: string, script?: PrecompiledScript) => void
 type AddExpression = (expr: string, extras?: string[]) => void
 
 // every expression a template can evaluate, walked as renderNodes, renderNode,
@@ -135,7 +143,7 @@ const collectExpressions = (nodes: (TemplateNode | string)[], known: string[], a
 // the [params, body] makeFunction would be handed - see the note above
 export const precompile = (source: string): Precompiled[] => {
   const found = new Map<string, Precompiled>()
-  const add = (params: string[], body: string) => { found.set(functionKey(params, body), [params, body]) }
+  const add: AddFunction = (params, body, script) => { found.set(fullKey(params, body), script ? [params, body, script] : [params, body]) }
   // an expression compiles to its scoped form first, and falls back to (or is
   // demoted to) the `with` form - both, where the scoped one exists
   const addExpression: AddExpression = (expr, extras = []) => {
@@ -166,7 +174,7 @@ export const precompile = (source: string): Precompiled[] => {
 const precompileComponent = (
   elements: HTMLElementNode[],
   siblings: string[],
-  add: (params: string[], body: string) => void,
+  add: AddFunction,
   addExpression: AddExpression
 ) => {
   const scripts: TagBlock[] = elements
@@ -208,12 +216,12 @@ const precompileComponent = (
     if (factoryCode !== null) {
       const props = parseFactoryProps(script.content)
       props?.forEach(({ name, default: fallback }) => { known.push(name); if (fallback !== undefined) addExpression(fallback) })
-      add(factoryParams(helperNames), factoryBody(deferred ? defer(factoryCode) : factoryCode))
+      add(factoryParams(helperNames), factoryBody(deferred ? defer(factoryCode) : factoryCode), { content: script.content, facts: { props } })
     } else {
       const { vars, code } = transformSetupScript(script.content)
       known.push(...vars)
       readSetupSignature(script)?.forEach(({ name, default: fallback }) => { known.push(name); if (fallback !== undefined) addExpression(fallback) })
-      add(setupParams(helperNames), setupBody(deferred ? defer(code) : code))
+      add(setupParams(helperNames), setupBody(deferred ? defer(code) : code), { content: script.content, facts: { vars } })
     }
   })
 
@@ -232,9 +240,15 @@ const precompileComponent = (
 // written, no expression can close its function early and run what follows
 // when the script loads
 export const precompiledScript = (entries: Precompiled[], parses: (params: string[], body: string) => boolean): string => {
-  const items = entries.map(([params, body]) =>
-    `[${JSON.stringify(params)}, ${JSON.stringify(body)}, ${parses(params, body) ? functionText(params, body) : "null"}]`
-  )
+  const texts = new Map<string, string>()
+  const items = entries.map(([params, body, script]) => {
+    const key = functionKey(params, body)
+    const text = fullKey(params, body)
+    if ((texts.get(key) ?? text) !== text) throw new Error(`jq79: two functions have the same key, ${key}. Change a space in this one: ${body}`)
+    texts.set(key, text)
+    const facts = script ? `, ${JSON.stringify(script.facts)}` : ""
+    return `[${JSON.stringify(key)}, ${parses(params, body) ? functionText(params, body) : "null"}${facts}]`
+  })
   return `(self.${PRECOMPILED_QUEUE} = self.${PRECOMPILED_QUEUE} || []).push(\n${items.join(",\n")}\n)\n`
 }
 

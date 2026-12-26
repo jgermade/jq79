@@ -486,6 +486,70 @@ test(":with puts the object's keys in scope, typed", async () => {
   assert.deepEqual(errors, ["6:40 TS2339 Property 'foo' does not exist on type 'string'."])
 })
 
+test(":with leaves alone what is read before it, and what an :each declares", async () => {
+  const errors = await one([
+    `<script :setup lang="ts">`,
+    `  let items = [{ id: 1, label: "" }]`,
+    `</script>`,
+    `<p :each="item in items" :key="item.id" :with="item">{{ label.foo }} {{ item.bar }}</p>`,
+    `<p :each="item in items" :key="label" :with="item"></p>`,
+    `<List :slot="{ item }"><p :with="item">{{ name }} {{ item.name }}</p></List>`,
+    `<template name="List"><slot :item="1"></slot></template>`,
+  ].join("\n"))
+  assert.deepEqual(errors.map(error => error.replace(/ Did you mean.*/, "")), [
+    "4:63 TS2339 Property 'foo' does not exist on type 'string'.",
+    "4:78 TS2339 Property 'bar' does not exist on type '{ id: number; label: string; }'.",
+    "5:32 TS2304 Cannot find name 'label'.",
+  ])
+})
+
+test(":if, :elseif and :else narrow what they ask about", async () => {
+  const errors = await one([
+    `<script :setup="{ brand, list }: { brand?: { name: string; logo?: string }; list?: string[] }" lang="ts">`,
+    `  let result: string | { error: string } = ""`,
+    `</script>`,
+    `<section :if="brand" :title="brand.name">{{ brand.name }} <img :if="brand.logo" :src="brand.logo.trim()"></section>`,
+    ``,
+    `<p :elseif="typeof result === 'string'">{{ result.trim() }} {{ brand.name }}</p>`,
+    `<p :else>{{ result.error }} {{ result.trim() }}</p>`,
+    `<b>{{ brand.name }}</b>`,
+    `<p :if="brand"></p> text <p :else>{{ brand.name }}</p>`,
+    `<i :each="item in list">{{ item.trim() }} {{ item.foo }}</i>`,
+  ].join("\n"))
+  assert.deepEqual(errors, [
+    "6:64 TS18048 'brand' is possibly 'undefined'.",
+    "7:39 TS2339 Property 'trim' does not exist on type '{ error: string; }'.",
+    "8:7 TS18048 'brand' is possibly 'undefined'.",
+    "9:38 TS18048 'brand' is possibly 'undefined'.",
+    "10:51 TS2339 Property 'foo' does not exist on type 'string'.",
+  ])
+})
+
+test("…and what a handler assigns is not what the rest reads", async () => {
+  assert.deepEqual(await one([
+    `<script :setup lang="ts">`,
+    `  let removed: { name: string } | undefined`,
+    `  let tab: "a" | "b" = "a"`,
+    `  const undo = (name: string) => { removed = undefined }`,
+    `</script>`,
+    `<p :if="removed">`,
+    `  <button @click="undo(removed.name); removed = undefined">Undo</button>`,
+    `  {{ removed.name }}`,
+    `</p>`,
+    `<button @click="removed = { name: 'a' }">{{ removed?.name }}</button>`,
+    `<button :if="tab === 'a'" @click="tab = 'b'">b</button><i :elseif="tab === 'b'">{{ tab }}</i>`,
+  ].join("\n")), [])
+})
+
+test("a page is told by its markup, not by a text that has some", async () => {
+  const out = await check({
+    "frame.html": `<script :setup lang="ts"></script><iframe srcdoc="<!DOCTYPE html><body></body>" :title="nope"></iframe>`,
+    "script.html": `<!-- <html> --><script :setup lang="ts">const page = "<body>"</script><p>{{ nope }}</p>`,
+    "page.html": `<meta charset="utf-8"><style>a > b {}</style><body><p>{{ nope }}</p></body>`,
+  })
+  assert.deepEqual(Object.values(out).map(errors => errors.length), [1, 1, 0])
+})
+
 test("a slot binder declares names for the content it fills", async () => {
   const errors = await one([
     `<script :setup lang="ts"></script>`,

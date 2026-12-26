@@ -177,6 +177,8 @@ const preamble = (module: string, jq79: boolean): string => [
   `declare function __jq79Each<T>(list: readonly T[]): [T, number][];`,
   `declare function __jq79Each(list: null | undefined): [never, never][];`,
   `declare function __jq79Each<T extends object>(object: T): [T[keyof T], string][];`,
+  `declare function __jq79Each<T>(list: readonly T[] | null | undefined): [T, number][];`,
+  `declare function __jq79Each<T extends object>(object: T | null | undefined): [T[keyof T], string][];`,
   // an inline handler's $event: the DOM's own type for a known event name,
   // and a CustomEvent for any other - a component's $emit, which bubbles to
   // the elements around it too (template-syntax.md). Its target is \`any\`: a
@@ -185,6 +187,9 @@ const preamble = (module: string, jq79: boolean): string => [
   `type __Jq79Emitted = CustomEvent<any> & { target: any };`,
   // what an @event's value may be: a statement-like expression, or a function
   // called with the event - typed by it, so an inline arrow's parameter is
+  // it runs at some point, or never: what it assigns is not what the rest of
+  // the template reads (TemplateWriter.attribute)
+  `declare const __jq79Runs: boolean;`,
   `declare function __jq79On<E>(event: E, handler: ((event: E) => unknown) | {} | null | undefined | void): void;`,
   // a component tag's props, checked against the props the component takes
   // (component.ts, the \`props\` each component function returns). Partial,
@@ -247,7 +252,7 @@ export const generateTemplate = (ts: typeof TS, text: string, module: string, ro
       out.text(" } = __s;\n")
     }
     const gen = new TemplateWriter(ts, out, scope.permissive, scope.names, tags)
-    trees[c].forEach(node => gen.node(node))
+    gen.nodes(trees[c])
     out.text("}\n")
   })
   return { code: out.code, mappings: out.mappings, links: out.links, tags }
@@ -295,11 +300,17 @@ const freeNames = (ts: typeof TS, expr: string): string[] => {
   return [...used].filter(name => !bound.has(name))
 }
 const SKIP = new Set([":else", ":setup", ":mounted", ":each", ":with", ":slot", "name"])
+// what the runtime evaluates before the element's :with, so without its names
+const BEFORE_WITH = new Set([":if", ":elseif", ":key", ":window"])
 
 class TemplateWriter {
   // how many :with regions the writer is inside, and has opened
   private withDepth = 0
   private withCount = 0
+  // what the :each around the writer declare
+  private locals: string[] = []
+  // the conditions already written, as the `if` around their element
+  private written = new Set<TAttr>()
   private names: Set<string>
   constructor(private ts: typeof TS, private out: Writer, private permissive: boolean, names: string[], private tags: GeneratedTemplate["tags"]) {
     this.names = new Set(names)
@@ -325,7 +336,7 @@ class TemplateWriter {
     }
     for (const a of el.attrs) {
       const name = a.name.toLowerCase()
-      if (name !== ":with" && name !== ":each" && (name.startsWith(":") || name.startsWith("@")) && !SKIP.has(name) && a.value?.trim()) read(a.value)
+      if (!BEFORE_WITH.has(name) && (name.startsWith(":") || name.startsWith("@")) && !SKIP.has(name) && a.value?.trim()) read(a.value)
     }
     el.children.forEach(walk)
     return found
@@ -367,7 +378,43 @@ class TemplateWriter {
     copyDecoded(this.out, decoded, this.data, from, to)
   }
 
-  node(node: TNode) {
+  // siblings. A chain of :if, :elseif and :else is the `if` it reads as, with
+  // its elements inside: what a condition says of a type holds in them. The
+  // chain is the runtime's: next to each other with only space between, and
+  // not on a :each, where it is ignored
+  nodes(nodes: TNode[]) {
+    let chained = false
+    for (const node of nodes) {
+      if (!isElement(node)) {
+        if (node.text.trim()) chained = false
+        this.text(node)
+        continue
+      }
+      const attr = (name: string) => node.attrs.find(a => a.name.toLowerCase() === name)
+      const starts = attr(":each") ? undefined : attr(":if")
+      const goesOn: TAttr | undefined = chained && !attr(":each") && !starts ? attr(":elseif") ?? attr(":else") : undefined
+      const branch: TAttr | undefined = starts ?? goesOn
+      const last: boolean = branch?.name.toLowerCase() === ":else"
+      if (!branch || (!last && !(branch.value?.trim() && branch.valueStart !== undefined))) {
+        chained = false
+        this.node(node)
+        continue
+      }
+      if (goesOn) this.out.text("else ")
+      if (!last) {
+        this.out.text("if (")
+        this.value(branch.decoded!)
+        this.out.text(") ")
+        this.written.add(branch)
+      }
+      this.out.text("{\n")
+      this.node(node)
+      this.out.text("}\n")
+      chained = !last
+    }
+  }
+
+  private node(node: TNode) {
     if (!isElement(node)) return this.text(node)
     const lower = node.tag.toLowerCase()
     if (lower === "script" || lower === "style") return
@@ -388,6 +435,7 @@ class TemplateWriter {
     const standIn = is?.valueStart !== undefined && /^[A-Z][A-Za-z0-9]*$/.test(is.value ?? "") ? is : undefined
     const component = standIn !== undefined || /^[A-Z]/.test(el.tag) || el.tag.includes("-")
     let blocks = 0
+    const outside = this.locals.length
 
     // :each first: every other attribute of the element is read per item
     const each = attr(":each")
@@ -401,6 +449,7 @@ class TemplateWriter {
         this.out.text("] of __jq79Each(")
         group(3)
         this.out.text("\n)) {\nconst $index = 0 as number; $index;\n")
+        this.locals.push(...[match[1], match[2]].filter(name => name !== undefined))
         blocks++
       }
     }
@@ -410,25 +459,28 @@ class TemplateWriter {
     // Which keys the object has is the runtime's to know, so the names the
     // region reads are declared from it - typed by its key where it has one,
     // `any` where it doesn't - except the store's own and what the library
-    // provides ($event, $index, …)
+    // provides ($event, $index, …) and what an :each around declares
     const withAttr = attr(":with")
     if (withAttr?.value !== undefined && withAttr.valueStart !== undefined) {
+      for (const a of el.attrs) if (BEFORE_WITH.has(a.name.toLowerCase())) this.attribute(a, component)
       const w = `__w${this.withCount++}`
       this.out.text(`{\nconst ${w} = (`)
       this.copy(withAttr.decoded!)
-      this.out.text("\n);\n")
-      const names = [...this.readNames(el)].filter(name => !name.startsWith("$") && !this.names.has(name))
+      // the object is read outside the block that declares its names
+      this.out.text("\n);\n{\n")
+      const names = [...this.readNames(el)].filter(name => !name.startsWith("$") && !this.names.has(name) && !this.locals.includes(name))
       if (names.length) {
         this.out.text("let { ")
         this.out.linkedPairs(names)
         this.out.text(` } = ${w} as typeof ${w} & Record<string, any>;\n`)
       }
-      blocks++
+      blocks += 2
       this.withDepth++
     }
 
     if (component) this.componentTag(el, standIn?.value ?? el.tag, standIn?.valueStart ?? el.start + 1, standIn)
     for (const a of el.attrs) {
+      if (withAttr?.value !== undefined && BEFORE_WITH.has(a.name.toLowerCase())) continue
       if (a !== standIn && (!component || !isProp(a))) this.attribute(a, component)
     }
 
@@ -442,10 +494,11 @@ class TemplateWriter {
       bound = true
     }
 
-    el.children.forEach(child => this.node(child))
+    this.nodes(el.children)
 
     if (bound) this.out.text("}\n")
     if (withAttr?.value !== undefined && withAttr.valueStart !== undefined) this.withDepth--
+    this.locals.length = outside
     this.out.text("}\n".repeat(blocks))
   }
 
@@ -498,16 +551,17 @@ class TemplateWriter {
 
   private attribute(a: TAttr, component: boolean) {
     const name = a.name.toLowerCase()
-    if (SKIP.has(name) || /^:slot\./.test(name)) return
+    if (this.written.has(a) || SKIP.has(name) || /^:slot\./.test(name)) return
     const hasValue = a.value !== undefined && a.valueStart !== undefined && a.value.trim() !== ""
 
     if (name.startsWith("@")) {
       if (!hasValue) return
       const event = name.slice(1).split(".")[0]
       const type = component ? "__Jq79Emitted" : `__Jq79Event<${JSON.stringify(event)}>`
-      this.out.text(`{\nconst $event = null as any as ${type};\n__jq79On($event, `)
+      // a branch that doesn't end: its assignments reach nothing after it
+      this.out.text(`if (__jq79Runs) {\nconst $event = null as any as ${type};\n__jq79On($event, `)
       this.value(a.decoded!)
-      this.out.text(");\n}\n")
+      this.out.text(");\nthrow 0;\n}\n")
       return
     }
     if (a.name.startsWith("...")) {
